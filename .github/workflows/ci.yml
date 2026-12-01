@@ -11,7 +11,12 @@ permissions:
 
 jobs:
   test-and-build:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -32,7 +37,7 @@ jobs:
           python scripts/release.py verify-local --directory dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: zotero-fulltext-assistant-${{ github.sha }}
+          name: zotero-fulltext-assistant-${{ matrix.os }}-${{ github.sha }}
           path: |
             dist/*.xpi
             dist/*-source.zip

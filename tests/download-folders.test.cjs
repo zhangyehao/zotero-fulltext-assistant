@@ -1,12 +1,17 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const path = require('node:path').win32;
+const paths = require('node:path');
 const { normalize, discover } = require('../src/download-folders.js');
 
-function setup() {
-  const locations = { DfltDwnld: 'C:\\Users\\Test\\Downloads', Home: 'C:\\Users\\Test', LocalAppData: 'C:\\Users\\Test\\AppData\\Local' };
+function setup({ platform = 'WINNT' } = {}) {
+  const mac = platform === 'Darwin', path = mac ? paths.posix : paths.win32;
+  const locations = mac ? { DfltDwnld: '/Users/Test/Downloads', Home: '/Users/Test' }
+    : { DfltDwnld: 'C:\\Users\\Test\\Downloads', Home: 'C:\\Users\\Test', LocalAppData: 'C:\\Users\\Test\\AppData\\Local' };
   const files = new Map(), children = new Map(), reads = [], stats = [];
-  const bases = {
+  const bases = mac ? {
+    Edge: path.join(locations.Home, 'Library', 'Application Support', 'Microsoft Edge'),
+    Chrome: path.join(locations.Home, 'Library', 'Application Support', 'Google', 'Chrome'),
+  } : {
     Edge: path.join(locations.LocalAppData, 'Microsoft', 'Edge', 'User Data'),
     Chrome: path.join(locations.LocalAppData, 'Google', 'Chrome', 'User Data'),
   };
@@ -23,7 +28,7 @@ function setup() {
   };
   env.directory(locations.DfltDwnld);
   env.discover = () => discover({
-    Services: { dirsvc: { get(key) {
+    Services: { appinfo: { OS: platform }, dirsvc: { get(key) {
       if (!locations[key]) throw new Error('Unavailable special directory');
       return { path: locations[key] };
     } } },
@@ -124,4 +129,52 @@ test('missing, regular-file and symlink download locations are excluded', async 
 
 test('normalization preserves filesystem roots chosen as the download directory', () => {
   assert.deepEqual(normalize(['D:\\', 'd:/', '/']), ['D:\\', '/']);
+});
+
+test('POSIX paths retain case, Unicode and literal backslashes on case-sensitive macOS volumes', () => {
+  assert.deepEqual(normalize([
+    '/Users/Test/Papers/', '/Users/Test/papers', '/Users/Test/Papers',
+    '/Volumes/文献库/论文/', '/Users/Test/With\\Backslash/', '/Users/Test/With/Backslash',
+  ]), ['/Users/Test/Papers', '/Users/Test/papers', '/Volumes/文献库/论文', '/Users/Test/With\\Backslash', '/Users/Test/With/Backslash']);
+});
+
+test('home shorthand expands only with a known absolute home and is deduplicated after expansion', () => {
+  assert.deepEqual(normalize(['~/Downloads/', '/Users/Test/Downloads', '~', '~/文献库'], { home: '/Users/Test' }),
+    ['/Users/Test/Downloads', '/Users/Test', '/Users/Test/文献库']);
+  assert.deepEqual(normalize(['~', '~/Downloads', '~other/Downloads', '$HOME/Downloads']), []);
+  assert.deepEqual(normalize(['~', '~/Downloads'], { home: 'relative' }), []);
+  assert.deepEqual(normalize(['~', '~/Downloads'], { home: '/' }), ['/', '/Downloads']);
+  assert.deepEqual(normalize(['/Users/Test/Bad\0Path', '/Users/Test/Bad\nPath', '/Users/Test/Bad\rPath']), []);
+});
+
+test('macOS discovers native Chrome and Edge download folders and preserves distinct case-sensitive paths', async () => {
+  const env = setup({ platform: 'Darwin' });
+  const upper = env.directory('/Users/Test/Papers'), lower = env.directory('/Users/Test/papers');
+  const volume = env.directory('/Volumes/Research Papers/文献');
+  const preferences = [
+    env.profile('Edge', 'Default', { download: { default_directory: upper } }),
+    env.profile('Edge', 'Profile 2', { download: { default_directory: volume } }),
+    env.profile('Chrome', 'Default', { download: { default_directory: lower } }),
+    env.profile('Chrome', 'Profile 3', { download: { default_directory: '~/Downloads' } }),
+  ];
+  assert.deepEqual(await env.discover(), [env.locations.DfltDwnld, upper, volume, lower]);
+  assert.deepEqual(env.reads, preferences);
+  assert(env.reads.every(value => value.startsWith('/Users/Test/Library/Application Support/') && value.endsWith('/Preferences')));
+  assert(env.reads.every(value => !/Cookies|Login Data|History|Safari|Firefox/.test(value)));
+});
+
+test('macOS falls back to home Downloads without requiring access to browser profiles', async () => {
+  const env = setup({ platform: 'Darwin' });
+  delete env.locations.DfltDwnld;
+  assert.deepEqual(await env.discover(), ['/Users/Test/Downloads']);
+  assert.deepEqual(env.reads, []);
+});
+
+test('macOS ignores inaccessible or invalid configured browser download folders without hiding valid ones', async () => {
+  const env = setup({ platform: 'Darwin' }), good = env.directory('/Volumes/Research/Papers');
+  env.profile('Edge', 'Default', { download: { default_directory: '/Volumes/Offline/Papers' } });
+  env.profile('Edge', 'Profile 1', { download: { default_directory: '/Users/Test/Link' } });
+  env.files.set('/Users/Test/Link', { type: 'symlink' });
+  env.profile('Chrome', 'Default', { download: { default_directory: good } });
+  assert.deepEqual(await env.discover(), [env.locations.DfltDwnld, good]);
 });

@@ -18,7 +18,13 @@ const settle = () => new Promise(resolve=>setImmediate(resolve));
 async function until(condition) {const end=Date.now()+2000;while(!condition()){if(Date.now()>end)throw new Error('Fixture condition timed out');await settle();}}
 function item(id) {return {id,key:'ITEM'+id,libraryID:1,deleted:false,isRegularItem:()=>true,getAttachments:()=>[],async getBestAttachment(){return null;},getField(name){return {DOI:'10.1234/paper'+id,title:'Fixture paper '+id,url:'https://publisher.test/paper'+id}[name]||'';}};}
 
-function environment({acquire,initialTasks,initialQueue,initialAccessHistory,initialPrefs,initialIntents,realPublisher=false,writePDFError=false,pickPDF,pickDirectory,pdfIdentity,discoverDirectories,watchNow,appTime,edgeAcquire,edgeHost,sourceModule,updateModule}={}) {
+function environment({acquire,initialTasks,initialQueue,initialAccessHistory,initialPrefs,initialIntents,realPublisher=false,writePDFError=false,pickPDF,pickDirectory,pdfIdentity,discoverDirectories,watchNow,appTime,edgeAcquire,edgeHost,sourceModule,updateModule,os='WINNT',loadLegacyEdgeModule=false}={}) {
+  const paths=os==='WINNT'?path.win32:path.posix;
+  const homeDirectory=os==='WINNT'?'C:\\isolated':'/Users/fixture';
+  const dataDirectory=os==='WINNT'?homeDirectory:paths.join(homeDirectory,'Zotero');
+  const downloadDirectory=paths.join(homeDirectory,'Downloads');
+  const queuePath=paths.join(dataDirectory,'fulltext-assistant','tasks.json');
+  const intentPath=paths.join(dataDirectory,'fulltext-assistant','submission-intents.json');
   const files=new Map(),prefs=new Map(),items=new Map(),menus=new Map(),publisherCalls=[],submissions=[],remoteRequests=[],errors=[],httpCalls=[],imports=[];
   const directories=new Set([downloadDirectory]),fileMetadata=new Map(),openedURLs=[],openedFiles=[],identityCalls=[],timers=[];
   let clock=Date.now(),fileRevision=1;
@@ -27,7 +33,7 @@ function environment({acquire,initialTasks,initialQueue,initialAccessHistory,ini
   let accountCalls=0,active=0,peak=0,writeHook=null,importCount=0,oaCalls=0;
   if(initialTasks)files.set(queuePath,MODEL.serializeQueue(initialTasks));
   if(initialQueue)files.set(queuePath,MODEL.serializeQueue(initialQueue));
-  if(initialAccessHistory)files.set(path.win32.join('C:\\isolated','fulltext-assistant','access-history.json'),JSON.stringify(initialAccessHistory));
+  if(initialAccessHistory)files.set(paths.join(dataDirectory,'fulltext-assistant','access-history.json'),JSON.stringify(initialAccessHistory));
   for(const [key,value] of Object.entries(initialPrefs||{}))prefs.set(key,value);
   if(initialIntents)files.set(intentPath,JSON.stringify(initialIntents));
   const account={authenticated:true,accountID:'FixtureAccount',username:'Display Name'};
@@ -45,6 +51,10 @@ function environment({acquire,initialTasks,initialQueue,initialAccessHistory,ini
   vm.runInNewContext(publisherWindowSource,scope);
   vm.runInNewContext(downloadWatchSource,scope);
   vm.runInNewContext(downloadFoldersSource,scope);
+  Services.appinfo={OS:os};Services.dirsvc={get(key){if(key==='Home')return{path:homeDirectory};throw new Error('Unsupported fixture folder');}};
+  Zotero.DataDirectory.dir=dataDirectory;
+  Zotero.Attachments.createTemporaryStorageDirectory=async()=>({path:paths.join(dataDirectory,'publisher-temp')});
+  if(loadLegacyEdgeModule)vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../src/edge-host.js'),'utf8'),scope);
   scope.FulltextAccessHistory=require('../src/access-history.js');
   for(const moduleFile of ['i18n-backend-data.js','i18n.js']){const file=path.join(__dirname,'../src',moduleFile);if(fs.existsSync(file))vm.runInNewContext(fs.readFileSync(file,'utf8'),scope);}
   const createWatch=scope.FulltextDownloadWatch.create;
@@ -54,12 +64,66 @@ function environment({acquire,initialTasks,initialQueue,initialAccessHistory,ini
   Zotero.Search=class{addCondition(field,operator,value){this.doi=value;}async search(){return [...items.values()].filter(value=>value.getField&&value.getField('DOI').toLowerCase()===this.doi).map(value=>value.id);}};
   IOUtils.stat=async file=>{if(directories.has(file))return {type:'directory',size:0};if(!files.has(file))throw new Error('Fixture file missing');return {type:'regular',size:files.get(file)?.length||0,lastModified:1,...fileMetadata.get(file)};};
   IOUtils.read=async (file,{offset=0,maxBytes}={})=>{if(!files.has(file))throw new Error('Fixture file missing');return files.get(file).slice(offset,maxBytes===undefined?undefined:offset+maxBytes);};
-  IOUtils.getChildren=async directory=>{if(!directories.has(directory))throw new Error('Fixture directory missing');return [...files.keys()].filter(file=>path.win32.dirname(file)===directory);};
+  IOUtils.getChildren=async directory=>{if(!directories.has(directory))throw new Error('Fixture directory missing');return [...files.keys()].filter(file=>paths.dirname(file)===directory);};
   Zotero.launchURL=async url=>openedURLs.push(url);Zotero.launchFile=async file=>openedFiles.push(file);
   const identity=pdfIdentity||{async inspect(file,paper,options){identityCalls.push({file,paper,bytes:options?.bytes});return {status:'match',matchedBy:'doi',message:'Fixture DOI match'};}};
-  const app=scope.FulltextApp.create({Zotero,Services,IOUtils,PathUtils:path.win32,rootURI:'file:///fixture/',pluginID:'fixture@local.invalid',version:'0.6.0',pickPDF,pickDirectory,pdfIdentity:identity,discoverDownloadDirectories:discoverDirectories||(async()=>[downloadDirectory]),edgeAcquire,edgeHost});
+  const app=scope.FulltextApp.create({Zotero,Services,IOUtils,PathUtils:paths,rootURI:'file:///fixture/',pluginID:'fixture@local.invalid',version:'0.6.0',pickPDF,pickDirectory,pdfIdentity:identity,discoverDownloadDirectories:discoverDirectories||(async()=>[downloadDirectory]),edgeAcquire,edgeHost});
   return {app,Zotero,Services,IOUtils,files,prefs,items,menus,publisherCalls,submissions,remoteRequests,errors,httpCalls,imports,session,credentials,adapter,account,directories,fileMetadata,openedURLs,openedFiles,identityCalls,timers,pdf,downloadDirectory,advanceTime(ms){clock+=ms;},advanceAppTime(ms){appClock+=ms;},setAppTime(value){appClock=Number(value);},putFile(file,bytes,metadata={}){files.set(file,bytes);fileMetadata.set(file,{lastModified:++fileRevision,...metadata});},addItem(value){items.set(value.id,value);return value;},setWriteHook(value){writeHook=value;},get accountCalls(){return accountCalls;},get peak(){return peak;},get importCount(){return importCount;},get oaCalls(){return oaCalls;}};
 }
+
+for(const os of ['Darwin','Linux','WINNT'])test(os+' startup and system-browser download work without a dedicated Edge runtime',async()=>{
+  const task=localFixture(),env=environment({os,loadLegacyEdgeModule:true,initialTasks:[task]});
+  env.addItem(item(1));await env.app.start();
+  assert.ok(env.menus.size>0,'the complete startup registers the real application menu');
+  assert.equal(env.app.getSnapshot().tasks.length,1);
+  assert.deepEqual(Array.from(env.app.getSnapshot().settings.downloadDirectories),[env.downloadDirectory]);
+  const result=await env.app.openExternalTask(task.id);
+  assert.equal(result.watching,true,'old browser API forwards to the current system-browser path');
+  assert.deepEqual(env.openedURLs,['https://publisher.test/paper1']);
+  const paths=os==='WINNT'?path.win32:path.posix;
+  env.putFile(paths.join(env.downloadDirectory,'中文 paper.pdf'),env.pdf);
+  await env.app.checkDownloads();env.advanceTime(2500);await env.app.checkDownloads();
+  assert.equal(env.app.getSnapshot().tasks[0].state,'imported');
+  assert.equal(env.app.getSnapshot().tasks[0].source,'browser_download');
+  assert.equal(env.imports[0].parentItemID,1);
+  assert.equal(env.submissions.length,0);
+  await env.app.stop();assert.equal(env.menus.size,0);assert.equal(env.session.destroyed,true);
+});
+
+test('macOS stored folders expand home and preserve distinct case-sensitive destinations',async()=>{
+  const env=environment({os:'Darwin',initialPrefs:{'extensions.fulltext-assistant.downloadDirectories':JSON.stringify(['~/Downloads','/Users/fixture/Papers','/Users/fixture/papers'])}});
+  await env.app.start();
+  assert.deepEqual(Array.from(env.app.getSnapshot().settings.downloadDirectories),['/Users/fixture/Downloads','/Users/fixture/Papers','/Users/fixture/papers']);
+  await env.app.removeDownloadDirectory('/Users/fixture/Papers');
+  assert.deepEqual(Array.from(env.app.getSnapshot().settings.downloadDirectories),['/Users/fixture/Downloads','/Users/fixture/papers']);
+  await env.app.stop();
+});
+
+test('legacy browser fallback blocks a second same-item task while the first handoff is awaiting its item',async()=>{
+  const first=localFixture(),second=MODEL.createTask({...first,id:undefined,doi:'10.1234/old'},{id:'second-browser-task'});
+  const env=environment({os:'Darwin',initialTasks:[first,second]}),gate=deferred();env.addItem(item(1));await env.app.start();
+  const original=env.Zotero.Items.getAsync;let reading=false;
+  env.Zotero.Items.getAsync=async id=>{reading=true;await gate.promise;return original(id);};
+  const starting=env.app.openExternalTask(first.id);await until(()=>reading);
+  try{await assert.rejects(env.app.openExternalTask(second.id),/同一文献/);}finally{gate.resolve();}
+  await starting;
+  assert.equal(env.openedURLs.length,1);
+  assert.equal(env.app.getSnapshot().tasks.find(task=>task.id===second.id).state,'needs_login');
+  assert.equal(env.submissions.length,0);await env.app.stop();
+});
+
+test('legacy browser fallback blocks another same-item watch and lets the original PDF import once',async()=>{
+  const first=localFixture(),second=MODEL.createTask({...first,id:undefined,doi:'10.1234/old'},{id:'second-browser-task'});
+  const env=environment({os:'Darwin',initialTasks:[first,second]});env.addItem(item(1));await env.app.start();
+  await env.app.openExternalTask(first.id);
+  await assert.rejects(env.app.openExternalTask(second.id),/同一文献/);
+  env.putFile(path.posix.join(env.downloadDirectory,'paper.pdf'),env.pdf);
+  await env.app.checkDownloads();env.advanceTime(2500);await env.app.checkDownloads();
+  assert.equal(env.importCount,1);assert.equal(env.openedURLs.length,1);
+  assert.equal(env.app.getSnapshot().tasks.find(task=>task.id===first.id).state,'imported');
+  assert.equal(env.app.getSnapshot().tasks.find(task=>task.id===second.id).state,'needs_login');
+  assert.equal(env.submissions.length,0);await env.app.stop();
+});
 
 test('retry refreshes a DOI corrected in the original Zotero item',async()=>{
   let doi='';const env=environment({acquire:async()=>({state:'not_found',message:'fixture unavailable'})});

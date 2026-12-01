@@ -58,6 +58,7 @@ function create({Zotero,Services,IOUtils,PathUtils,rootURI,pluginID,version,pick
     });accessSaveChain=operation;await operation;
   }
   const discoverFolders=()=>discoverDownloadDirectories?discoverDownloadDirectories():scope.FulltextDownloadFolders.discover({Services,IOUtils,PathUtils});
+  const normalizeFolders=values=>{let home="";try{home=Services.dirsvc.get("Home",scope.Ci?.nsIFile).path;}catch(_){}return scope.FulltextDownloadFolders.normalize(values,{home});};
   const filename=path=>PathUtils.filename?PathUtils.filename(path):path.split(/[\\/]/).pop();
   function itemURL(item){return item.getField("url")||scope.FulltextCNKI?.fromItem(item)?.url||"";}
   const urlDigest=value=>{const Encoder=scope.TextEncoder||Zotero.getMainWindow().TextEncoder;return digest(new Encoder().encode(value));};
@@ -170,7 +171,7 @@ function create({Zotero,Services,IOUtils,PathUtils,rootURI,pluginID,version,pick
     }).finally(()=>localRuns.delete(id));localRuns.set(id,operation);return operation;
   }
   async function setDownloadDirectories(values){
-    const directories=scope.FulltextDownloadFolders.normalize(values);
+    const directories=normalizeFolders(values);
     if(JSON.stringify(directories)===JSON.stringify(settings.downloadDirectories))return{changed:false,paused:0};
     const waiting=tasks.filter(task=>task.state==="manual_waiting");
     for(const task of waiting){await api.pauseTask(task.id);await update(task.id,{lastError:"下载文件夹已更改，检查已暂停；请点击浏览器下载重新开始。"});}
@@ -473,7 +474,7 @@ function create({Zotero,Services,IOUtils,PathUtils,rootURI,pluginID,version,pick
       settings.checkInReminder=Services.prefs.getBoolPref(PREF+"checkInReminder",true);
       if(await IOUtils.exists(checkInPath))try{const stored=JSON.parse(await IOUtils.readUTF8(checkInPath));if(stored.schemaVersion===1&&Array.isArray(stored.accounts))checkInRecords=stored.accounts.map(normalizedCheckIn).filter(Boolean).slice(0,20);}catch(error){Zotero.logError(new Error(safeError(error)));}
       const storedDirectories=Services.prefs.getStringPref?.(PREF+"downloadDirectories","")||"";
-      try{settings.downloadDirectories=storedDirectories?scope.FulltextDownloadFolders.normalize(JSON.parse(storedDirectories)):await discoverFolders();}catch(_){settings.downloadDirectories=[];}
+      try{settings.downloadDirectories=storedDirectories?normalizeFolders(JSON.parse(storedDirectories)):await discoverFolders();}catch(_){settings.downloadDirectories=[];}
       if(!storedDirectories)Services.prefs.setStringPref?.(PREF+"downloadDirectories",JSON.stringify(settings.downloadDirectories));
       if(await IOUtils.exists(queuePath)){const stored=MODEL.deserializeQueue(await IOUtils.readUTF8(queuePath));tasks=stored.tasks;currentBatch=stored.currentBatch;captureSummary=currentBatch?.summary||null;captureSequence=captureSummary?.id||0;}
       queueLoaded=true;
@@ -506,8 +507,10 @@ function create({Zotero,Services,IOUtils,PathUtils,rootURI,pluginID,version,pick
         isProtected:item=>tasks.some(t=>t.itemID===item.id&&(active.has(t.id)||t.requestID||t.sourceReview||t.assistReview||t.submissionReview)),
         async beforeReset(){const ids=tasks.filter(t=>!t.requestID&&(t.cnkiRecord||scope.FulltextCNKI.isCNKIURL(t.officialURL)||scope.FulltextCNKI.isCNKIURL(t.publisherURL))).map(t=>t.id);for(const id of ids)if(active.has(id)||taskById(id).state==="queued")await api.pauseTask(id);await Promise.allSettled(ids.flatMap(id=>[taskRuns.get(id),browserRuns.get(id),localRuns.get(id)]));}
       });
-      edgeHost=injectedEdgeHost||scope.FulltextEdgeHost?.create({Zotero,Services,IOUtils,PathUtils});
-      edgeAcquire=injectedEdgeAcquire||(edgeHost&&scope.FulltextEdgeAcquire?.create({host:edgeHost,parseHTML,validPDF:scope.FulltextPublisher.validPDF,Zotero}));
+      // The dedicated Edge feature was retired. Never initialize its Windows
+      // runtime during startup; all supported platforms use the system browser.
+      // Retain injection for old in-flight operation and cancellation tests.
+      edgeHost=injectedEdgeHost;edgeAcquire=injectedEdgeAcquire;
       for(const task of tasks.filter(t=>t.state==="manual_review"&&t.sourceReview)){
         const review=task.sourceReview,file=reviewPath(task.id);
         if(await IOUtils.exists(file))pendingPDFs.set(task.id,{path:file,digest:review.sha256,paper:{doi:review.doi,title:review.title,cnkiRecord:review.cnkiRecord,cnkiURLHash:review.cnkiURLHash},filename:"全文候选.pdf",summary:"上次暂存的全文 PDF。请预览并核对论文后确认入库。",sourceReview:{...review}});
@@ -852,6 +855,7 @@ function create({Zotero,Services,IOUtils,PathUtils,rootURI,pluginID,version,pick
       return taskById(boundID);
     },
     async openExternalTask(id){
+      if(!edgeAcquire)return api.openSystemBrowserTask(id);
       if(stopped)throw new Error("插件已停止。");
       const task=taskById(id);
       if(task.state==="imported")return api.openTask(id);
@@ -888,6 +892,7 @@ function create({Zotero,Services,IOUtils,PathUtils,rootURI,pluginID,version,pick
         if(task.state==="imported")return{opened:false,alreadyImported:true};
         if(task.requestID||task.requestURL||task.submissionReview||["submitting","submission_unknown"].includes(task.state))throw new Error("此任务已有科研通求助记录，请使用求助网页或下载到文库。");
         if(!task.itemID)throw new Error("请先关联 Zotero 文献，再打开论文网页。");
+        if(tasks.some(other=>other.id!==id&&other.itemID===task.itemID&&other.libraryID===task.libraryID&&(active.has(other.id)||downloadWatch?.isWatching(other.id))))throw new Error("同一文献的另一个任务仍在处理，请等待完成或先暂停。");
         if(active.has(id)&&!browserRuns.has(id))throw new Error("此任务仍在处理，请先暂停，待处理结束后再打开默认浏览器。");
         if(browserRuns.has(id)){
           const pausing=api.pauseTask(id),pauseTicket=cancellations.get(id);await pausing;

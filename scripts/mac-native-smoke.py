@@ -1,0 +1,154 @@
+"""Run one packaged-plugin smoke in a new, empty macOS Zotero profile.
+
+The workflow obtains official Zotero 10.0.8 from download.zotero.org. Runner
+labels follow actions/runner-images: macos-15 is arm64, macos-15-intel is x64.
+This tests native startup, embedded settings and a generated PDF via PDFWorker;
+it does not test website login, real downloads, TCC permissions or cold sessions.
+No credentials, ordinary profile, library or external website are used by the
+driver. --prepare-only validates the harness on other operating systems.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import shutil
+import signal
+import subprocess
+import sys
+import time
+import zipfile
+
+ADDON_ID = "fulltext-assistant@local.invalid"
+DRIVER_ID = "zz-fulltext-mac-smoke@local.invalid"
+ZOTERO_VERSION = "10.0.8"
+PDF_TITLE = "Synthetic macOS compatibility smoke paper"
+PDF_DOI = "10.99999/macos.smoke.fixture"
+
+
+def write_json(path: Path, value: dict) -> None:
+    path.write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8")
+
+
+def synthetic_pdf() -> bytes:
+    """A valid one-page Helvetica PDF, with no external fonts or PDF dependency."""
+    stream = (f"BT /F1 18 Tf 50 740 Td ({PDF_TITLE}) Tj "
+              f"0 -30 Td /F1 12 Tf (DOI: {PDF_DOI}) Tj ET\n").encode("ascii")
+    objects = [b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+               b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+               b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+               b"<< /Length " + str(len(stream)).encode() + b" >>\nstream\n" + stream + b"endstream"]
+    data = bytearray(b"%PDF-1.4\n% Synthetic fixture only\n" + b"% padding\n" * 70)
+    offsets = [0]
+    for number, content in enumerate(objects, 1):
+        offsets.append(len(data))
+        data.extend(f"{number} 0 obj\n".encode() + content + b"\nendobj\n")
+    xref = len(data)
+    data.extend(f"xref\n0 {len(offsets)}\n0000000000 65535 f \n".encode())
+    for offset in offsets[1:]:
+        data.extend(f"{offset:010d} 00000 n \n".encode())
+    data.extend(f"trailer\n<< /Size {len(offsets)} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode())
+    return bytes(data)
+
+
+def prepare(xpi: Path, work: Path) -> dict:
+    if work.exists():
+        raise ValueError("A new, nonexistent work directory is required")
+    with zipfile.ZipFile(xpi) as archive:
+        manifest = json.loads(archive.read("manifest.json"))
+    if manifest.get("applications", {}).get("zotero", {}).get("id") != ADDON_ID:
+        raise ValueError("Unexpected add-on identity")
+    work.mkdir(parents=True)
+    profile, data, downloads, driver = [work / name for name in ("profile", "data", "Downloads", "driver")]
+    for directory in (profile, data, downloads, driver, profile / "extensions"):
+        directory.mkdir()
+    marker = {"kind": "fulltext-macos-native-smoke-v1", "work": str(work), "profile": str(profile),
+              "data": str(data), "downloads": str(downloads), "version": manifest["version"],
+              "xpiSHA256": hashlib.sha256(xpi.read_bytes()).hexdigest(), "zoteroVersion": ZOTERO_VERSION,
+              "machine": platform.machine(), "pdfTitle": PDF_TITLE, "pdfDOI": PDF_DOI}
+    write_json(work / "marker.json", marker)
+    (work / "synthetic-paper.pdf").write_bytes(synthetic_pdf())
+    prefs = {"extensions.zotero.dataDir": str(data), "extensions.zotero.useDataDir": True,
+             "extensions.zotero.firstRun": False, "extensions.zotero.firstRun2": False,
+             "extensions.zotero.sync.autoSync": False, "extensions.autoDisableScopes": 0,
+             "extensions.enabledScopes": 15, "extensions.update.enabled": False,
+             "app.update.auto": False, "app.update.enabled": False,
+             "fulltext.macSmoke.marker": str(work / "marker.json"),
+             "extensions.fulltext-assistant.downloadDirectories": json.dumps([str(downloads)])}
+    (profile / "user.js").write_text("".join(f"user_pref({json.dumps(key)}, {json.dumps(value)});\n" for key, value in prefs.items()), encoding="utf-8")
+    shutil.copyfile(xpi, profile / "extensions" / (ADDON_ID + ".xpi"))
+    (profile / "extensions" / DRIVER_ID).write_text(str(driver), encoding="utf-8")
+    driver_manifest = {"manifest_version": 2, "name": "Isolated macOS native smoke driver", "version": "1.0.0",
+                       "applications": {"zotero": {"id": DRIVER_ID, "strict_min_version": "10.0.7", "strict_max_version": "10.0.*"}}}
+    write_json(driver / "manifest.json", driver_manifest)
+    shutil.copyfile(Path(__file__).with_name("mac-native-driver.js"), driver / "bootstrap.js")
+    return marker
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--xpi", type=Path, required=True)
+    parser.add_argument("--work", type=Path, required=True)
+    parser.add_argument("--zotero", type=Path)
+    parser.add_argument("--timeout", type=int, default=240)
+    parser.add_argument("--prepare-only", action="store_true")
+    args = parser.parse_args()
+    if not 60 <= args.timeout <= 600:
+        parser.error("timeout must be 60–600 seconds")
+    if not args.prepare_only and (sys.platform != "darwin" or not args.zotero or not args.zotero.is_file()):
+        parser.error("Native execution requires macOS and an explicit Zotero executable")
+    work = args.work.resolve()
+    marker = prepare(args.xpi.resolve(), work)
+    summary = {"version": marker["version"], "testedXPIsha256": marker["xpiSHA256"],
+               "machine": platform.machine(), "system": platform.system(), "prepared": True,
+               "nativeExecuted": False, "ok": False}
+    if args.prepare_only:
+        summary["prepareOnly"] = True
+        write_json(work / "report.json", summary)
+        print(json.dumps(summary))
+        return 0
+    process = None
+    started = time.monotonic()
+    try:
+        environment = os.environ.copy()
+        environment.pop("MOZ_HEADLESS", None)
+        with (work / "native.log").open("wb") as log:
+            process = subprocess.Popen([str(args.zotero.resolve()), "-no-remote", "-profile", marker["profile"], "-purgecaches"],
+                                       stdout=log, stderr=subprocess.STDOUT, env=environment, start_new_session=True)
+            summary["nativeExecuted"] = True
+            try:
+                process.wait(timeout=args.timeout)
+            except subprocess.TimeoutExpired:
+                summary["error"] = "NATIVE_PROCESS_TIMEOUT"
+                os.killpg(process.pid, signal.SIGTERM)
+                try:
+                    process.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    os.killpg(process.pid, signal.SIGKILL)
+                    process.wait(timeout=10)
+        summary["processExitCode"] = process.returncode
+        report_path = work / "driver-report.json"
+        if report_path.is_file():
+            result = json.loads(report_path.read_text(encoding="utf-8"))
+            summary["driver"] = result
+            summary["ok"] = (not summary.get("error") and process.returncode == 0 and result.get("ok") is True
+                             and result.get("testedXPIsha256") == marker["xpiSHA256"] and result.get("version") == marker["version"])
+        else:
+            summary.setdefault("error", "NATIVE_DRIVER_REPORT_MISSING")
+    except Exception:
+        summary.setdefault("error", "NATIVE_LAUNCH_OR_REPORT_FAILED")
+    finally:
+        if process and process.poll() is None:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait(timeout=10)
+        summary["elapsedSeconds"] = round(time.monotonic() - started, 2)
+        write_json(work / "report.json", summary)
+        print(json.dumps(summary))
+    return 0 if summary["ok"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

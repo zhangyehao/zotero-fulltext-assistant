@@ -1,4 +1,4 @@
-/* Watches explicitly armed tasks in one selected folder. No browser access. */
+/* Watches explicitly armed tasks in selected folders. No browser access. */
 (function (root) {
   "use strict";
   const MAX_BYTES = 100 * 1024 * 1024;
@@ -57,9 +57,16 @@
     async function listing(directory) {
       const info = await IOUtils.stat(directory, { followSymlinks: false });
       if (info.type !== "directory") throw new Error("下载文件夹不可用，请在设置中重新选择。");
-      const files = new Map();
-      for (const path of await IOUtils.getChildren(directory)) {
-        if (!/\.pdf$/i.test(filename(path))) continue;
+      const files = new Map(), children = new Set(await IOUtils.getChildren(directory));
+      for (const path of children) {
+        const name = filename(path);
+        // AppleDouble resource-fork sidecars on removable/network volumes
+        // are metadata for the document, not additional PDF candidates.
+        if (name.startsWith("._") || !/\.pdf$/i.test(name)) continue;
+        // Some browsers expose the final filename before their temporary
+        // download/sidecar has disappeared. Do not inspect an in-progress PDF,
+        // including Safari's .download packages, even if its size is stable.
+        if ([".part", ".crdownload", ".download"].some(suffix => children.has(path + suffix))) continue;
         try {
           const file = await IOUtils.stat(path, { followSymlinks: false });
           if (file.type === "regular") files.set(path, { info: file, stamp: stamp(file) });
@@ -88,13 +95,18 @@
           }
           continue;
         }
+        for (const record of group.filter(live)) {
+          for (const [path, seen] of record.seen) {
+            if (seen.directory === directory && !files.has(path)) record.seen.delete(path);
+          }
+        }
         let processed = 0;
         for (const [path, file] of files) {
           const eligible = [];
           for (const record of group.filter(live)) {
             if (record.baseline.get(path) === file.stamp || record.checked.get(path) === file.stamp) continue;
             const old = record.seen.get(path);
-            if (!old || old.stamp !== file.stamp) { record.seen.set(path, { stamp: file.stamp, since: now() });record.stats.seen++;continue; }
+            if (!old || old.stamp !== file.stamp) { record.seen.set(path, { stamp: file.stamp, since: now(), directory });record.stats.seen++;continue; }
             if (now() - old.since < stableMs) continue;
             if (file.info.size < 1024 || file.info.size > MAX_BYTES) {
               await rejected([record], path, file, "file_size", "发现 PDF，但文件大小不在 1 KiB 至 100 MiB 的自动检查范围内。请人工核对。");continue;

@@ -18,13 +18,15 @@ function pdf(size = 2048) {
 }
 function setup(options = {}) {
   let clock = 0;
-  const files = new Map(), directories = new Set([directory]);
+  const selectedDirectory = options.directory || directory;
+  const pathTools = selectedDirectory.startsWith('/') ? require('node:path').posix : require('node:path').win32;
+  const files = new Map(), directories = new Set([selectedDirectory]);
   const denied = new Set(), reads = [], inspections = [], matches = [], candidates = [], issues = [];
   const env = {
     files, directories, denied, reads, inspections, matches, candidates, issues,
     time(value) { clock = value; },
     put(name, { bytes = pdf(), modified = clock, created = modified, type = 'regular', size = bytes.length } = {}) {
-      const path = /^[a-z]:[\\/]/i.test(name) ? name : pathFor(name);
+      const path = pathTools.isAbsolute(name) ? name : pathTools.join(selectedDirectory, name);
       files.set(path, { bytes, info: { type, size, lastModified: modified, creationTime: created } });
       return path;
     },
@@ -42,7 +44,7 @@ function setup(options = {}) {
     async getChildren(path) {
       if (denied.has(path)) throw new Error('Permission denied');
       if (env.listingHook) await env.listingHook(path);
-      return [...files.keys()].filter(file => file.slice(0, file.lastIndexOf('\\')) === path);
+      return [...files.keys()].filter(file => pathTools.dirname(file) === path);
     },
     async read(path) {
       reads.push(path);
@@ -53,7 +55,7 @@ function setup(options = {}) {
     },
   };
   env.watch = create({
-    IOUtils, PathUtils: { filename: path => path.split(/[\\/]/).pop() },
+    IOUtils, PathUtils: { filename: pathTools.basename },
     inspect: async (path, metadata, input) => {
       inspections.push({ path, expected: metadata, bytes: input.bytes });
       return options.inspect ? options.inspect(path, metadata, input) : { status: 'match', reason: 'doi' };
@@ -121,6 +123,8 @@ test('incomplete browser download filenames are ignored until renamed to a final
   await settle(env);
   assert.deepEqual(env.reads, []);
   env.files.delete(temporary);
+  env.files.delete(pathFor('article.pdf.part'));
+  env.files.delete(pathFor('article.pdf.tmp'));
   const final = env.put('article.pdf', { modified: 2001 });
   await env.watch.poll();
   env.time(4000);
@@ -502,4 +506,72 @@ test('a candidate overwritten with invalid data moves to unreadable diagnostics 
   assert.equal(env.watch.getDiagnostics('one')[0].reason,'invalid_pdf');
   env.put('changed.pdf',{bytes:pdf(),modified:5000});await env.watch.poll();env.time(6000);await env.watch.poll();
   status=env.watch.getStatus('one');assert.equal(status.scanned,1);assert.equal(status.related,1);assert.equal(status.unreadable,0);assert.equal(status.rejected,0);assert.deepEqual(env.watch.getDiagnostics('one'),[]);
+});
+
+test('macOS monitors a selected POSIX folder with spaces and Unicode and skips Safari download packages', async () => {
+  const folder = '/Users/Researcher/下载 文献', env = setup({ directory: folder });
+  await env.watch.start('mac', folder, expected);
+  const temporary = env.put('研究.pdf.download', { type: 'directory' });
+  env.put(folder + '/研究.pdf.download/研究.pdf');
+  env.put('._研究.pdf', { bytes: Buffer.alloc(2048, 32) });
+  await settle(env);
+  assert.deepEqual(env.reads, []);
+  env.files.delete(temporary);
+  const final = env.put('研究.pdf');
+  await env.watch.poll();
+  env.time(4000);
+  await env.watch.poll();
+  assert.equal(env.matches.length, 1);
+  assert.equal(env.matches[0].path, final);
+  assert.deepEqual(env.matches[0].expected, expected);
+  assert(env.reads.every(path => !path.includes('.download/')));
+  assert(env.reads.every(path => !path.includes('/._')));
+  assert.deepEqual(env.issues, [], 'resource-fork sidecars do not produce misleading PDF failures');
+});
+
+for (const suffix of ['.part', '.crdownload', '.download']) {
+  test('a macOS PDF waits for its ' + suffix + ' companion to disappear before beginning the stable interval', async () => {
+    const folder = '/Users/Test/Downloads', env = setup({ directory: folder });
+    await env.watch.start('mac', folder, expected);
+    const final = env.put('paper.pdf');
+    await env.watch.poll();
+    env.time(1000);
+    const temporary = env.put('paper.pdf' + suffix, { type: suffix === '.download' ? 'directory' : 'regular' });
+    await env.watch.poll();
+    env.time(6000);
+    await env.watch.poll();
+    assert.deepEqual(env.reads, []);
+    env.files.delete(temporary);
+    await env.watch.poll();
+    assert.deepEqual(env.reads, [], 'stale pre-download observations do not bypass the stability interval');
+    env.time(7999);
+    await env.watch.poll();
+    assert.deepEqual(env.reads, []);
+    env.time(8000);
+    await env.watch.poll();
+    assert.deepEqual(env.reads, [final]);
+    assert.equal(env.matches.length, 1);
+  });
+}
+
+test('distinct case-sensitive macOS folders are both scanned without accepting the wrong article', async () => {
+  const upper = '/Volumes/Research/Papers', lower = '/Volumes/Research/papers';
+  const env = setup({ directory: upper, inspect: async path => ({ status: path.startsWith(lower + '/') ? 'match' : 'mismatch' }) });
+  env.directories.add(lower);
+  await env.watch.start('mac', [upper, lower], expected);
+  env.put(upper + '/same.pdf');
+  const correct = env.put(lower + '/same.pdf');
+  await settle(env);
+  assert.equal(env.inspections.length, 2);
+  assert.equal(env.matches.length, 1);
+  assert.equal(env.matches[0].path, correct);
+});
+
+test('macOS folder permission denial remains explicit and never imports another folder silently', async () => {
+  const folder = '/Users/Test/Downloads', env = setup({ directory: folder });
+  env.denied.add(folder);
+  await assert.rejects(env.watch.start('mac', folder, expected), /Permission denied/);
+  assert.equal(env.watch.isWatching('mac'), false);
+  assert.deepEqual(env.reads, []);
+  assert.deepEqual(env.matches, []);
 });

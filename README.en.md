@@ -10,7 +10,7 @@
 
 Fulltext Assistant tries open full-text sources and APIs before publisher pages. When a site requires manual sign-in or verification, download through your usual default browser; the plugin checks the PDF and attaches it to the original item. For remaining items, you can explicitly request help on AbleSci (科研通), wait for a response, verify the file, and accept it. Install one Zotero plugin; no browser extension is required.
 
-The interface supports **Simplified Chinese (default), Traditional Chinese, and English**. This README describes the features in **1.1.2**; installable versions are those published in stable Releases. This version was tested natively on **Windows / Zotero 10.0.8**, with earlier releases also having 10.0.7 records. The installation manifest still permits **`10.0.7–10.0.*`**. macOS, Linux, Zotero 7/8/9, and 10.1+ are outside the verified support range. A permitted version is not a claim that every version in that range has been tested. This version's final results are recorded separately in the [1.1.2 verification record](docs/verification-v1.1.2.md). Supporting guides are currently in Simplified Chinese.
+The interface supports **Simplified Chinese (default), Traditional Chinese, and English**. This README describes **1.2.0**; installable versions are those published in stable Releases. This version removes the Windows-only Edge initialization that prevented startup on Macs. Windows and macOS use the same XPI, with the installation range unchanged at **`10.0.7–10.0.*`**. See the [1.2.0 verification record](docs/verification-v1.2.0.md) for actual results: code compatibility and automated tests do not establish coverage of every system, processor or website. See the [macOS guide](docs/macos.md) for download folders and usage. Zotero 7/8/9 and 10.1+ remain outside the installation range. Supporting guides are currently in Simplified Chinese.
 
 ## What it does
 
@@ -35,6 +35,8 @@ Availability still depends on access rights, subscriptions, expiring links, and 
 1. Open the [latest stable release](https://github.com/zhangyehao/zotero-fulltext-assistant/releases/latest) and download its `zotero-fulltext-assistant-<version>.xpi`. You do not need the source ZIP. Repository documentation may be updated before a release; use the version actually published on that page.
 2. Open Zotero's plugin manager, choose **Install Plugin From File…** from the gear menu, and select the XPI.
 3. Open **Zotero Settings → Fulltext Assistant**. Tasks, Settings, AbleSci settings, and Messages are tabs on this page. A separate sign-in webpage opens only when needed.
+
+**On a Mac:** use the same package; Edge is not required. Browser downloads open the system's default browser. Automatic folder detection includes the system Downloads folder and common Chrome / Edge download settings. If Safari or Firefox saves elsewhere, add that folder in the plugin settings. The [verification record](docs/verification-v1.2.0.md) lists the native Mac checks and remaining gaps.
 
 Third-party catalogs update independently of GitHub Releases. New entries may need review; normal stable releases of an already listed plugin are usually discovered automatically without another submission. Upstream collection, catalog builds, and website caching can delay the displayed version. If a catalog shows an older release, check the stable Release or Zotero's native update result separately; an old catalog version does not establish that installation failed.
 

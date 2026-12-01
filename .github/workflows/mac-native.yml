@@ -1,0 +1,64 @@
+name: macOS native smoke
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native-zotero:
+    name: Zotero 10.0.8 / ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Build exact candidate
+        run: |
+          python build.py --output dist
+          python scripts/release.py verify-local --directory dist
+      - name: Obtain fixed official Zotero
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 2 --connect-timeout 20 --max-time 240 \
+            https://download.zotero.org/client/release/10.0.8/Zotero-10.0.8.dmg \
+            --output "$RUNNER_TEMP/Zotero-10.0.8.dmg"
+          mkdir "$RUNNER_TEMP/zotero-mount"
+          hdiutil attach "$RUNNER_TEMP/Zotero-10.0.8.dmg" -readonly -nobrowse -mountpoint "$RUNNER_TEMP/zotero-mount"
+          trap 'hdiutil detach "$RUNNER_TEMP/zotero-mount" || true' EXIT
+          ditto "$RUNNER_TEMP/zotero-mount/Zotero.app" "$RUNNER_TEMP/Zotero.app"
+          codesign --verify --deep --strict "$RUNNER_TEMP/Zotero.app"
+          lipo -archs "$RUNNER_TEMP/Zotero.app/Contents/MacOS/zotero"
+      - name: Test native packaged startup, settings and PDF extraction
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(python -c 'import json; print(json.load(open("manifest.json"))["version"])')
+          python scripts/mac-native-smoke.py \
+            --xpi "dist/zotero-fulltext-assistant-$version.xpi" \
+            --work "$RUNNER_TEMP/fulltext-mac-native-smoke" \
+            --zotero "$RUNNER_TEMP/Zotero.app/Contents/MacOS/zotero" \
+            --timeout 240
+      - name: Upload bounded synthetic test evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mac-native-${{ matrix.runner }}-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/fulltext-mac-native-smoke/report.json
+            ${{ runner.temp }}/fulltext-mac-native-smoke/driver-report.json
+          if-no-files-found: warn
+          retention-days: 14

@@ -10,14 +10,14 @@
 | --- | --- |
 | 仓库 | `zhangyehao/zotero-fulltext-assistant` |
 | 插件 ID | `fulltext-assistant@local.invalid`，沿用旧版本，不能改成另一个插件 |
-| 当前开发目标 | `1.1.2`；发布前必须同步 manifest、package 和锁文件，正式状态以 Release 为准 |
+| 当前开发目标 | `1.2.0`；发布前必须同步 manifest、package 和锁文件，正式状态以 Release 为准 |
 | Zotero 安装范围 | `10.0.7`–`10.0.*` |
-| 原生实测环境 | 1.1.2 为 Windows / Zotero 10.0.8，一组 50 项；使用受控 HTTP 与设置 DOM，具体边界见对应验收记录，安装兼容范围不变 |
+| 本轮验证 | 见 [1.2.0 验收记录](verification-v1.2.0.md)；按操作系统、芯片、Zotero 版本及测试类型记录，不能沿用旧版原生结果 |
 | 更新地址 | `https://github.com/zhangyehao/zotero-fulltext-assistant/releases/latest/download/updates.json` |
 
 插件 ID 中的 `.invalid` 是既有身份标识，并非网络地址；实际 `update_url` 必须是上表可匿名访问的 HTTPS 地址。更新源不包含个人访问令牌。0.7.x 的安装包仍保存旧占位地址，用户需要手动安装一次 0.8.0 或更新版本，之后再验证 Zotero 更新发现流程。
 
-兼容上限不能仅为扩大插件目录覆盖而提高。macOS、Linux、其他 Zotero 主版本及 10.1+ 需要各自验证，再修改支持说明和构建检查。
+兼容上限不能仅为扩大插件目录覆盖而提高。1.2.0 使用同一个 XPI 修复 Windows / macOS 路径，但源码审计、各系统 Node 测试、原生 Zotero 启动及真实网站下载是不同证据；支持声明以本轮实际验证为准。Linux、其他 Zotero 主版本及 10.1+ 需要独立验证，再修改支持说明和构建检查。
 
 ## 发行资产
 
@@ -52,8 +52,8 @@ python scripts/release.py verify-local --directory dist
 4. 推送标签会触发 **Prepare release candidate**，重新测试和构建，再创建或补齐草稿。也可从同一干净提交手动执行：
 
 ```sh
-python scripts/release.py prepare --tag v1.1.2 --directory dist
-python scripts/release.py verify --tag v1.1.2 --directory dist
+python scripts/release.py prepare --tag v1.2.0 --directory dist
+python scripts/release.py verify --tag v1.2.0 --directory dist
 ```
 
 `prepare` 只处理草稿并逐字节核对远端资产。相同资产可重复核实；内容不同会拒绝覆盖。确有需要且仍是未发布草稿时，才显式使用 `--replace-draft-assets`。不要对已公开版本更换文件来掩盖版本内容变化。
@@ -70,12 +70,12 @@ python scripts/release.py verify --tag v1.1.2 --directory dist
 核对草稿、版本说明和用户可见文件后，以实际 Zotero 验收过的 XPI 哈希执行：
 
 ```sh
-python scripts/release.py publish --tag v1.1.2 --directory dist --expected-sha256 <64位已验收XPI的SHA256>
+python scripts/release.py publish --tag v1.2.0 --directory dist --expected-sha256 <64位已验收XPI的SHA256>
 ```
 
 `publish` 再次核对本地与远端资产，拒绝私有仓库，把已核对草稿发布为稳定版并设为 latest。Actions 中的 **Publish reviewed stable release** 是独立手动入口，同样需要标签与明确的验收哈希；推送标签本身只准备草稿。
 
-1.1.2 的发行说明与验收状态分别见 [更新说明](release-v1.1.2.md) 和 [验收记录](verification-v1.1.2.md)，不沿用旧版测试数字、哈希或发行状态。知网兼容性检查须区分合成数据、本地网页重放、真实只读网页以及实际 PDF 下载；公开文档使用聚合或合成证据，不包含实际样本题名、DOI、个人路径或原始签名网址。知网访问边界见 [知网说明](cnki.md) 与 [更新维护记录](UPDATING.md)。不要把测试中拦截的提交写成真实科研通发布，也不要把人工下载、合成 PDF、免费下载线路测试写成验证码兼容或收费结算实测。
+1.2.0 的发行说明与验收状态分别见 [更新说明](release-v1.2.0.md) 和 [验收记录](verification-v1.2.0.md)，不沿用旧版测试数字、哈希或发行状态。Mac 检查应覆盖真实生产模块启动、设置与菜单、默认浏览器、下载目录及内置 PDF 提取；Apple 芯片和 Intel 的覆盖分别记载。受控数据成功不能替代真实网站登录或下载，未完成的项目明确列出。公开文档不包含实际样本题名、DOI、个人路径或原始签名网址；知网与科研通权限边界继续沿用。
 
 ## 发布后核实更新
 
