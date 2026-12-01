@@ -40,7 +40,7 @@ async function runSmoke() {
       abi: Services.appinfo.XPCOMABI, testedXPIsha256: marker.xpiSHA256,
       startedAt: new Date().toISOString(), stage: "initialization", checks: [], ok: false,
       scope: { nativeZotero: true, syntheticPDF: true, emptyIsolatedLibrary: true,
-        realWebsiteRequests: false, websiteLoginTested: false, nativeFilePickerTested: false,
+        literatureWebsiteFlowsTested: false, websiteLoginTested: false, nativeFilePickerTested: false,
         macOSFolderPermissionsTested: false, sessionAcrossRestartTested: false } };
     await save();
     check("native_macos", Services.appinfo.OS === "Darwin");

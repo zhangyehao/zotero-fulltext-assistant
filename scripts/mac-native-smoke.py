@@ -80,11 +80,17 @@ def prepare(xpi: Path, work: Path) -> dict:
              "extensions.fulltext-assistant.downloadDirectories": json.dumps([str(downloads)])}
     (profile / "user.js").write_text("".join(f"user_pref({json.dumps(key)}, {json.dumps(value)});\n" for key, value in prefs.items()), encoding="utf-8")
     shutil.copyfile(xpi, profile / "extensions" / (ADDON_ID + ".xpi"))
-    (profile / "extensions" / DRIVER_ID).write_text(str(driver), encoding="utf-8")
     driver_manifest = {"manifest_version": 2, "name": "Isolated macOS native smoke driver", "version": "1.0.0",
-                       "applications": {"zotero": {"id": DRIVER_ID, "strict_min_version": "10.0.7", "strict_max_version": "10.0.*"}}}
+                       "applications": {"zotero": {"id": DRIVER_ID,
+                         "update_url": "https://fulltext-assistant.invalid/native-smoke-updates.json",
+                         "strict_min_version": "10.0.7", "strict_max_version": "10.0.*"}}}
     write_json(driver / "manifest.json", driver_manifest)
     shutil.copyfile(Path(__file__).with_name("mac-native-driver.js"), driver / "bootstrap.js")
+    # A packaged driver uses the same startup discovery as the candidate. External
+    # directory pointer files are not consistently discovered by fresh profiles.
+    with zipfile.ZipFile(profile / "extensions" / (DRIVER_ID + ".xpi"), "w", compression=zipfile.ZIP_STORED) as archive:
+        for name in ("manifest.json", "bootstrap.js"):
+            archive.write(driver / name, name)
     return marker
 
 
@@ -115,6 +121,9 @@ def main() -> int:
     try:
         environment = os.environ.copy()
         environment.pop("MOZ_HEADLESS", None)
+        temporary = work / "temp"
+        temporary.mkdir()
+        environment["TMPDIR"] = str(temporary) + os.sep
         with (work / "native.log").open("wb") as log:
             process = subprocess.Popen([str(args.zotero.resolve()), "-no-remote", "-profile", marker["profile"], "-purgecaches"],
                                        stdout=log, stderr=subprocess.STDOUT, env=environment, start_new_session=True)

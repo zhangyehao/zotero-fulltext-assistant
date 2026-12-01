@@ -168,7 +168,9 @@ class BuildTests(unittest.TestCase):
             build.build(self.base / "rejected-build", target)
 
     def test_symlinked_public_source_is_rejected_instead_of_followed(self):
-        linked = self.fixture / "src" / "app.js"
+        # build() resolves the source root. macOS /var aliases and Windows
+        # short temp paths must compare against that same canonical path.
+        linked = (self.fixture / "src" / "app.js").resolve()
         with mock.patch.object(Path, "is_symlink", lambda path: path == linked):
             with self.assertRaises(ValueError):
                 build.build(self.base / "symlink-build", self.fixture)
