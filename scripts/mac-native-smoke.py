@@ -2,10 +2,11 @@
 
 The workflow obtains official Zotero 10.0.8 from download.zotero.org. Runner
 labels follow actions/runner-images: macos-15 is arm64, macos-15-intel is x64.
-This tests native startup, embedded settings and a generated PDF via PDFWorker;
-it does not test website login, real downloads, TCC permissions or cold sessions.
-No credentials, ordinary profile, library or external website are used by the
-driver. --prepare-only validates the harness on other operating systems.
+This tests native startup, embedded settings, a generated PDF via PDFWorker,
+and authenticated loopback automation using synthetic items and a test key.
+It does not test website login, real downloads, TCC permissions or cold sessions.
+No user credentials, ordinary profile or library, or external website are used
+by the driver. --prepare-only validates the harness on other operating systems.
 """
 from __future__ import annotations
 
@@ -15,8 +16,10 @@ import json
 import os
 from pathlib import Path
 import platform
+import secrets
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -65,18 +68,34 @@ def prepare(xpi: Path, work: Path) -> dict:
     profile, data, downloads, driver = [work / name for name in ("profile", "data", "Downloads", "driver")]
     for directory in (profile, data, downloads, driver, profile / "extensions"):
         directory.mkdir()
+    with socket.socket() as reservation:
+        reservation.bind(("127.0.0.1", 0))
+        api_port = reservation.getsockname()[1]
+    api_key = secrets.token_hex(16)
     marker = {"kind": "fulltext-macos-native-smoke-v1", "work": str(work), "profile": str(profile),
               "data": str(data), "downloads": str(downloads), "version": manifest["version"],
               "xpiSHA256": hashlib.sha256(xpi.read_bytes()).hexdigest(), "zoteroVersion": ZOTERO_VERSION,
-              "machine": platform.machine(), "pdfTitle": PDF_TITLE, "pdfDOI": PDF_DOI}
+              "machine": platform.machine(), "system": platform.system(), "pdfTitle": PDF_TITLE, "pdfDOI": PDF_DOI,
+              "localAPI": {"port": api_port, "key": api_key}}
     write_json(work / "marker.json", marker)
+    # A synthetic persistent authorization belongs only to this newly created
+    # test profile. Never inspect or copy the user's authorization registry.
+    write_json(profile / "localAPIKeys.json", {"keys": [{"key": api_key,
+               "appName": "Synthetic Fulltext API Smoke", "remember": True,
+               "createdAt": "2026-01-01T00:00:00.000Z"}]})
     (work / "synthetic-paper.pdf").write_bytes(synthetic_pdf())
     prefs = {"extensions.zotero.dataDir": str(data), "extensions.zotero.useDataDir": True,
              "extensions.zotero.firstRun": False, "extensions.zotero.firstRun2": False,
              "extensions.zotero.sync.autoSync": False, "extensions.autoDisableScopes": 0,
              "extensions.enabledScopes": 15, "extensions.update.enabled": False,
              "app.update.auto": False, "app.update.enabled": False,
+             "extensions.zotero.httpServer.enabled": True,
+             "extensions.zotero.httpServer.localAPI.enabled": True,
+             "extensions.zotero.httpServer.port": api_port,
              "fulltext.macSmoke.marker": str(work / "marker.json"),
+             "extensions.fulltext-assistant.checkInReminder": False,
+             "extensions.fulltext-assistant.sourceSettings": json.dumps({"enabled": {
+                 name: False for name in ("publisher", "openAccess", "openalex", "pmc", "core", "semanticScholar", "custom")}}),
              "extensions.fulltext-assistant.downloadDirectories": json.dumps([str(downloads)])}
     (profile / "user.js").write_text("".join(f"user_pref({json.dumps(key)}, {json.dumps(value)});\n" for key, value in prefs.items()), encoding="utf-8")
     shutil.copyfile(xpi, profile / "extensions" / (ADDON_ID + ".xpi"))
@@ -86,10 +105,11 @@ def prepare(xpi: Path, work: Path) -> dict:
                          "strict_min_version": "10.0.7", "strict_max_version": "10.0.*"}}}
     write_json(driver / "manifest.json", driver_manifest)
     shutil.copyfile(Path(__file__).with_name("mac-native-driver.js"), driver / "bootstrap.js")
+    shutil.copyfile(Path(__file__).with_name("local-api-native-checks.js"), driver / "local-api-native-checks.js")
     # A packaged driver uses the same startup discovery as the candidate. External
     # directory pointer files are not consistently discovered by fresh profiles.
     with zipfile.ZipFile(profile / "extensions" / (DRIVER_ID + ".xpi"), "w", compression=zipfile.ZIP_STORED) as archive:
-        for name in ("manifest.json", "bootstrap.js"):
+        for name in ("manifest.json", "bootstrap.js", "local-api-native-checks.js"):
             archive.write(driver / name, name)
     return marker
 

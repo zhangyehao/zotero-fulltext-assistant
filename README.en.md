@@ -10,13 +10,14 @@
 
 Fulltext Assistant tries open full-text sources and APIs before publisher pages. When a site requires manual sign-in or verification, download through your usual default browser; the plugin checks the PDF and attaches it to the original item. For remaining items, you can explicitly request help on AbleSci (科研通), wait for a response, verify the file, and accept it. Install one Zotero plugin; no browser extension is required.
 
-The interface supports **Simplified Chinese (default), Traditional Chinese, and English**. This README describes **1.2.0**; installable versions are those published in stable Releases. This version removes the Windows-only Edge initialization that prevented startup on Macs. Windows and macOS use the same XPI, with the installation range unchanged at **`10.0.7–10.0.*`**. Native startup, settings, and PDF extraction checks passed in Zotero 10.0.8 on macOS 15.8.2 / Apple ARM64 and macOS 15.7.9 / Intel; the same package also passed on Windows. The [1.2.0 verification record](docs/verification-v1.2.0.md) lists the exact scope and untested website and system-permission flows. See the [macOS guide](docs/macos.md) for download folders and usage. Zotero 7/8/9 and 10.1+ remain outside the installation range. Supporting guides are currently in Simplified Chinese.
+The interface supports **Simplified Chinese (default), Traditional Chinese, and English**. This README describes **1.3.0**; installable versions are those published in stable Releases. A new local API lets import tools already authorized by Zotero submit specific items for background retrieval and check actual attachment availability. See the [local automation API and example](docs/local-api.md). Windows and macOS use the same XPI, with the installation range unchanged at **`10.0.7–10.0.*`**. This version's testing and release status are recorded in the [1.3.0 verification record](docs/verification-v1.3.0.md); see the [macOS guide](docs/macos.md) for download folders and usage. Zotero 7/8/9 and 10.1+ remain outside the installation range. Supporting guides are currently in Simplified Chinese.
 
 ## What it does
 
 | Situation | Behavior |
 | --- | --- |
 | Retrieve full text for a whole collection | Skip items with a usable local PDF before creating tasks; queue the rest and allow more batches to be appended. |
+| Retrieve full text after an automated import | An authorized local tool submits item keys from the personal library. Existing PDFs are skipped, existing tasks are retained, and new tasks are queued without opening settings or creating AbleSci requests. |
 | An open full text is available | Try Zotero OA, OpenAlex, PMC / Europe PMC, CORE, and Semantic Scholar; verify candidate PDFs before attaching them. |
 | A publisher page offers a PDF | After open sources, try the item URL, DOI landing page, and valid sessions inside Zotero. |
 | A CNKI DOI, article link or title | Parse DOIs and official article links for metadata; titles open the official search page for you to select the article. PDFs still require access and identity verification. |
@@ -36,7 +37,7 @@ Availability still depends on access rights, subscriptions, expiring links, and 
 2. Open Zotero's plugin manager, choose **Install Plugin From File…** from the gear menu, and select the XPI.
 3. Open **Zotero Settings → Fulltext Assistant**. Tasks, Settings, AbleSci settings, and Messages are tabs on this page. A separate sign-in webpage opens only when needed.
 
-**On a Mac:** use the same package; Edge is not required. Browser downloads open the system's default browser. Automatic folder detection includes the system Downloads folder and common Chrome / Edge download settings. If Safari or Firefox saves elsewhere, add that folder in the plugin settings. The [verification record](docs/verification-v1.2.0.md) lists the native Mac checks and remaining gaps.
+**On a Mac:** use the same package; Edge is not required. Browser downloads open the system's default browser. Automatic folder detection includes the system Downloads folder and common Chrome / Edge download settings. If Safari or Firefox saves elsewhere, add that folder in the plugin settings. The [verification record](docs/verification-v1.3.0.md) lists the native Mac checks and remaining gaps.
 
 Third-party catalogs update independently of GitHub Releases. New entries may need review; normal stable releases of an already listed plugin are usually discovered automatically without another submission. Upstream collection, catalog builds, and website caching can delay the displayed version. If a catalog shows an older release, check the stable Release or Zotero's native update result separately; an old catalog version does not establish that installation failed.
 

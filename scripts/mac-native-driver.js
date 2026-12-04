@@ -1,6 +1,6 @@
 /* Isolated native smoke only. Never bundled in the production XPI. */
-var smokeTimer;
-function startup() { smokeTimer = setTimeout(runSmoke, 1000); }
+var smokeTimer, smokeRootURI;
+function startup(data) { smokeRootURI = data.rootURI; smokeTimer = setTimeout(runSmoke, 1000); }
 function shutdown() { clearTimeout(smokeTimer); }
 function install() {}
 function uninstall() {}
@@ -39,15 +39,17 @@ async function runSmoke() {
     report = { version: marker.version, zoteroVersion: Zotero.version, os: Services.appinfo.OS,
       abi: Services.appinfo.XPCOMABI, testedXPIsha256: marker.xpiSHA256,
       startedAt: new Date().toISOString(), stage: "initialization", checks: [], ok: false,
-      scope: { nativeZotero: true, syntheticPDF: true, emptyIsolatedLibrary: true,
+      scope: { nativeZotero: true, syntheticPDF: true, initiallyEmptyIsolatedLibrary: true,
+        syntheticLibraryItems: true, nativeLoopbackAPI: true, syntheticLocalAPIAuthorization: true,
         literatureWebsiteFlowsTested: false, websiteLoginTested: false, nativeFilePickerTested: false,
         macOSFolderPermissionsTested: false, sessionAcrossRestartTested: false } };
     await save();
-    check("native_macos", Services.appinfo.OS === "Darwin");
+    const expectedOS = marker.system === "Windows" ? "WINNT" : "Darwin";
+    check(expectedOS === "Darwin" ? "native_macos" : "native_windows", Services.appinfo.OS === expectedOS);
     check("pinned_zotero_version", Zotero.version === marker.zoteroVersion);
     check("native_architecture", marker.machine === "arm64"
       ? /^(?:aarch64|arm64)-/.test(Services.appinfo.XPCOMABI)
-      : marker.machine === "x86_64" && /^x86_64-/.test(Services.appinfo.XPCOMABI));
+      : ["x86_64", "AMD64"].includes(marker.machine) && /^x86_64-/.test(Services.appinfo.XPCOMABI));
     await Promise.race([Zotero.initializationPromise,
       Zotero.Promise.delay(45000).then(() => { throw fail("ZOTERO_INITIALIZATION_TIMEOUT"); })]);
     check("isolated_data_directory", Zotero.DataDirectory.dir === marker.data);
@@ -104,6 +106,9 @@ async function runSmoke() {
     check("installed_pdf_identity_match", identity.status === "match");
     check("no_tasks_created", app.getSnapshot().tasks.length === 0 && app.getSnapshot().messages.length === 0);
     pref.close();
+    report.stage = "native_local_api"; await save();
+    Services.scriptloader.loadSubScript(smokeRootURI + "local-api-native-checks.js", globalThis);
+    await FulltextLocalAPINativeChecks.run({ Zotero, Services, IOUtils, PathUtils, marker, app, addon, check, waitFor });
     report.stage = "complete"; report.ok = true;
   } catch (error) {
     if (report) {

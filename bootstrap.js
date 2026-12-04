@@ -1,6 +1,8 @@
 var { classes: Cc, interfaces: Ci } = Components;
 var chromeHandle;
 var fulltextApp;
+var fulltextAutomation;
+var fulltextLocalAPI;
 
 async function startup(data) {
   const aom = Cc["@mozilla.org/addons/addon-manager-startup;1"].getService(Ci.amIAddonManagerStartup);
@@ -11,9 +13,17 @@ async function startup(data) {
     Services.scriptloader.loadSubScript(data.rootURI + file, globalThis);
   }
   try {
+    for (const file of ["src/automation.js", "src/local-api.js"]) {
+      Services.scriptloader.loadSubScript(data.rootURI + file, globalThis);
+    }
     fulltextApp = FulltextApp.create({ Zotero, Services, IOUtils, PathUtils, rootURI: data.rootURI, pluginID: data.id, version: data.version });
     Zotero.FulltextAssistant = fulltextApp;
     await fulltextApp.start();
+    fulltextAutomation = FulltextAutomation.create({ Zotero, IOUtils, PathUtils, app: fulltextApp, version: data.version });
+    const automationStatus = await fulltextAutomation.initialize();
+    fulltextLocalAPI = FulltextLocalAPI.create({ Zotero, Services, automation: fulltextAutomation, version: data.version });
+    fulltextLocalAPI.start();
+    if (!automationStatus.available) Zotero.logError(new Error("Fulltext Assistant local automation unavailable; saved request records preserved."));
   } catch (error) {
     await shutdown();
     throw error;
@@ -21,12 +31,19 @@ async function startup(data) {
 }
 
 async function shutdown() {
+  fulltextLocalAPI?.stop();
+  const automationStopping = fulltextAutomation?.stop();
   try { if (fulltextApp) await fulltextApp.stop(); }
   finally {
-    if (Zotero.FulltextAssistant === fulltextApp) delete Zotero.FulltextAssistant;
-    fulltextApp = null;
-    if (chromeHandle) chromeHandle.destruct();
-    chromeHandle = null;
+    try { await automationStopping; }
+    finally {
+      if (Zotero.FulltextAssistant === fulltextApp) delete Zotero.FulltextAssistant;
+      fulltextApp = null;
+      fulltextAutomation = null;
+      fulltextLocalAPI = null;
+      if (chromeHandle) chromeHandle.destruct();
+      chromeHandle = null;
+    }
   }
 }
 

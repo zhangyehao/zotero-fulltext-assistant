@@ -110,13 +110,15 @@ class BuildTests(unittest.TestCase):
 
     def test_stable_versions_existing_id_and_tested_compatibility(self):
         manifest, version = build.configuration(self.fixture)
-        self.assertEqual(version, "1.2.0")
+        self.assertEqual(version, "1.3.0")
         self.assertEqual(manifest["applications"]["zotero"], {"id": "fulltext-assistant@local.invalid", "update_url": build.UPDATE_URL, "strict_min_version": "10.0.7", "strict_max_version": "10.0.*"})
 
     def test_xpi_preserves_runtime_files_and_excludes_development(self):
         with zipfile.ZipFile(self.result["xpi"]) as archive:
             names = set(archive.namelist())
-            self.assertEqual(len(names), 42)
+            self.assertEqual(len(names), 44)
+            self.assertIn("src/automation.js", names)
+            self.assertIn("src/local-api.js", names)
             self.assertTrue({"manifest.json", "bootstrap.js", "LICENSE", "src/app.js", "src/pdf-identity.js", "src/fulltext-sources.js", "src/source-usage.js", "src/update.js", "ui/preferences.xhtml", "assets/icon-96.png"} <= names)
             self.assertFalse(any(name.startswith(("tests/", "scripts/", ".github/", "docs/", "node_modules/")) or ".test." in name for name in names))
 
@@ -138,7 +140,7 @@ class BuildTests(unittest.TestCase):
         self.assertEqual(len(bundle["assets"]), 5)
         self.assertEqual(bundle["xpi_sha256"], self.result["sha256"])
         update = json.loads((self.output / "updates.json").read_text())["addons"][build.ADDON_ID]["updates"][0]
-        self.assertEqual(update["update_link"], "https://github.com/zhangyehao/zotero-fulltext-assistant/releases/download/v1.2.0/zotero-fulltext-assistant-1.2.0.xpi")
+        self.assertEqual(update["update_link"], "https://github.com/zhangyehao/zotero-fulltext-assistant/releases/download/v1.3.0/zotero-fulltext-assistant-1.3.0.xpi")
         self.assertEqual(update["update_hash"], "sha256:" + self.result["sha256"])
         self.assertEqual(update["applications"]["zotero"], {"strict_min_version": "10.0.7", "strict_max_version": "10.0.*"})
         release.verify_checkout(bundle, self.fixture)
@@ -176,7 +178,7 @@ class BuildTests(unittest.TestCase):
                 build.build(self.base / "symlink-build", self.fixture)
 
     def test_private_runtime_state_and_generated_outputs_enter_neither_archive(self):
-        for name in ("src/cookies.json", "ui/.env.local", "src/tasks.json", "src/profile/login.json", "ui/key4.db", "assets/local.pdf", "src/debug.log", "src/credentials.json", "docs/account.sqlite", "scripts/private.pem", "assets/secret.key"):
+        for name in ("src/cookies.json", "ui/.env.local", "src/tasks.json", "src/automation-requests.json", "src/localAPIKeys.json", "src/profile/login.json", "ui/key4.db", "assets/local.pdf", "src/debug.log", "src/credentials.json", "docs/account.sqlite", "scripts/private.pem", "assets/secret.key"):
             path = self.fixture / name
             path.parent.mkdir(parents=True, exist_ok=True);path.write_bytes(b"private fixture")
             self.assertFalse(build.production(path, self.fixture), name)

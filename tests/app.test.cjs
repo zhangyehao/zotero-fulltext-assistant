@@ -195,6 +195,46 @@ test('existing PDF is skipped before task creation without HTTP or an account ch
   assert.equal(summary.skippedExistingPDF,1);assert.equal(summary.queued,0);assert.equal(env.app.getSnapshot().tasks.length,0);assert.equal(env.httpCalls.length,0);assert.equal(env.importCount,0);assert.equal(env.accountCalls,0);await env.app.stop();
 });
 
+test('background capture queues work without opening settings while ordinary capture still opens them',async()=>{
+  const env=environment({acquire:async()=>({state:'not_found'})});let opens=0;
+  await env.app.start();env.app.openPreferences=async()=>{opens++;};
+  const background=await env.app.captureItems([env.addItem(item(1))],{openPreferences:false,reuseExisting:true});
+  assert.equal(background.queued,1);assert.equal(opens,0);await until(()=>env.publisherCalls.length===1);
+  await env.app.captureItems([env.addItem(item(2))]);assert.equal(opens,1);await until(()=>env.publisherCalls.length===2);
+  assert.equal(env.accountCalls,0);assert.equal(env.submissions.length,0);await env.app.stop();
+});
+
+test('background capture retains terminal and assistance history without retries or changed authorization',async()=>{
+  const states=['not_found','needs_login','pending_login','needs_review','paused','error','imported','closed','waiting','submission_unknown'];
+  const history=states.map((state,index)=>MODEL.createTask({libraryID:1,itemID:index+1,itemKey:'ITEM'+(index+1),doi:'10.1234/paper'+(index+1),state,
+    allowAssist:index%2===0,requestedPoints:28,attachmentID:state==='imported'?99:null,
+    ...(index>=8?{requestURL:'https://www.ablesci.com/assist/detail?id=Existing'+index}:{}),source:state==='imported'?'publisher':''}));
+  const env=environment({initialTasks:history,acquire:async()=>({state:'not_found'})});const parents=states.map((_,index)=>env.addItem(item(index+1)));
+  parents[6].getAttachments=()=>[99];env.addItem({id:99,attachmentContentType:'application/pdf',async getFilePathAsync(){return false;}});
+  await env.app.start();const before=JSON.stringify(env.app.getSnapshot().tasks);
+  await env.app.saveSettings({points:55});const result=await env.app.captureItems(parents,{allowAssist:true,openPreferences:false,reuseExisting:true});
+  assert.equal(result.retained,states.length);assert.equal(result.queued,0);assert.equal(JSON.stringify(env.app.getSnapshot().tasks),before);
+  assert.deepEqual(Array.from(result.itemResults,entry=>[entry.itemID,entry.taskID,entry.outcome]),history.map((task,index)=>[index+1,task.id,'retained']));
+  assert.equal(env.publisherCalls.length,0);assert.equal(env.remoteRequests.length,0);assert.equal(env.accountCalls,0);assert.equal(env.submissions.length,0);await env.app.stop();
+});
+
+test('minimal task statuses filter by ID and do not expose task metadata or mutable queue objects',async()=>{
+  const gate=deferred(),history=MODEL.createTask({libraryID:1,itemID:2,itemKey:'ITEM2',doi:'10.1234/paper2',title:'Private fixture title',state:'paused',
+    allowAssist:true,requestURL:'https://www.ablesci.com/assist/detail?id=Existing',lastError:'Private fixture diagnostic'});
+  const env=environment({initialTasks:[history],acquire:async()=>{await gate.promise;return {state:'not_found'};}});
+  await env.app.start();
+  try{
+    const summary=await env.app.captureItems([env.addItem(item(1))],{openPreferences:false});await until(()=>env.publisherCalls.length===1);
+    const id=summary.queuedTaskIDs[0],rows=env.app.getTaskStatuses([id,id,'missing']);
+    assert.equal(rows.length,1);assert.equal(rows[0].id,id);assert.equal(rows[0].active,true);assert.equal(rows[0].hasAssistance,false);
+    assert.deepEqual(Object.keys(rows[0]).sort(),['id','libraryID','itemID','itemKey','state','attachmentID','source','discoveryProvider','pdfHost','updatedAt','completedAt','active','hasAssistance'].sort());
+    rows[0].state='imported';rows[0].itemKey='TAMPERED';assert.notEqual(env.app.getTaskStatuses([id])[0].state,'imported');assert.equal(env.app.getTaskStatuses([id])[0].itemKey,'ITEM1');
+    const remote=env.app.getTaskStatuses([history.id]);assert.equal(remote.length,1);assert.equal(remote[0].hasAssistance,true);assert.equal(remote[0].active,false);
+    assert.equal(JSON.stringify(remote).includes('Private fixture'),false);assert.equal(JSON.stringify(remote).includes('ablesci.com'),false);
+    assert.equal(env.app.getTaskStatuses().length,0);assert.equal(env.app.getTaskStatuses('not-an-array').length,0);
+  }finally{gate.resolve();await env.app.stop();}
+});
+
 test('real publisher storage failure is surfaced as an error and never starts paid fallback',async()=>{
   const env=environment({realPublisher:true,writePDFError:true});await env.app.start();await env.app.captureItems([env.addItem(item(1))],{allowAssist:true});
   await until(()=>['error','not_found','submission_unknown','waiting'].includes(env.app.getSelectedTask().state));
@@ -217,6 +257,12 @@ test('mixed capture counts local PDFs, child selections, duplicates, unsupported
   assert.match(summary.message,/加入 1 项，已有 PDF 跳过 2 项/);
   assert.equal(JSON.stringify(env.app.getSnapshot().tasks.find(t=>t.id===history.id)),before);
   assert.equal(env.app.getSnapshot().tasks.length,2);assert.equal(summary.queuedTaskIDs.length,1);
+  assert.deepEqual(Array.from(summary.itemResults,entry=>[entry.libraryID,entry.itemID,entry.itemKey,entry.taskID,entry.outcome]),[
+    [1,1,'ITEM1',null,'existing_pdf'],[1,2,'ITEM2',summary.queuedTaskIDs[0],'queued'],[1,3,'ITEM3',history.id,'retained'],[1,4,'ITEM4',null,'existing_pdf']]);
+  summary.itemResults[0].outcome='failed';summary.itemResults.push({itemID:999});
+  const copied=env.app.getSnapshot();copied.captureSummary.itemResults[0].itemKey='TAMPERED';copied.currentBatch.summary.itemResults[0].itemID=999;
+  assert.equal(env.app.getSnapshot().captureSummary.itemResults.length,4);assert.equal(env.app.getSnapshot().captureSummary.itemResults[0].outcome,'existing_pdf');
+  assert.equal(env.app.getSnapshot().captureSummary.itemResults[0].itemKey,'ITEM1');assert.equal(env.app.getSnapshot().currentBatch.summary.itemResults[0].itemID,1);
   summary.queuedTaskIDs.push('not-real');summary.queued=999;
   assert.equal(env.app.getSnapshot().captureSummary.queued,1);assert.equal(env.app.getSnapshot().captureSummary.queuedTaskIDs.length,1);
   assert.equal(JSON.parse(env.files.get(queuePath)).captureSummary,undefined);
@@ -263,6 +309,8 @@ test('repair of a missing imported remote PDF preserves request and points and n
 test('one failed attachment enumeration does not abort a batch and capture summaries get unique IDs',async()=>{
   const env=environment({acquire:async()=>({state:'not_found'})}),bad=env.addItem(item(1)),good=env.addItem(item(2));bad.getAttachments=()=>{throw new Error('fixture failed enumeration');};
   await env.app.start();const one=await env.app.captureItems([bad,good]);assert.equal(one.failed,1);assert.equal(one.queued,1);
+  assert.deepEqual(JSON.parse(JSON.stringify(one.itemResults[0])),{libraryID:1,itemID:1,itemKey:'ITEM1',taskID:null,outcome:'failed'});
+  assert.equal(JSON.stringify(one.itemResults).includes('fixture failed enumeration'),false);assert.equal(one.itemResults[1].outcome,'queued');
   const two=await env.app.captureItems([]);assert.notEqual(one.id,two.id);assert.equal(two.selected,0);assert.equal(two.queued,0);await env.app.stop();
 });
 
@@ -1292,6 +1340,7 @@ test('current batch membership is a persisted view and never replaces older acti
   assert.equal(restored.app.getSnapshot().currentBatch.id,persisted.currentBatch.id);
   assert.deepEqual(Array.from(restored.app.getSnapshot().currentBatch.taskIDs),persisted.currentBatch.taskIDs);
   assert.equal(restored.app.getSnapshot().captureSummary.id,persisted.currentBatch.summary.id);
+  assert.equal(Array.isArray(restored.app.getSnapshot().captureSummary.itemResults),true);assert.equal(restored.app.getSnapshot().captureSummary.itemResults.length,0);
   await restored.app.captureItems([]);assert.equal(restored.app.getSnapshot().currentBatch.taskIDs.length,0);assert.equal(restored.app.getSnapshot().tasks.length,3);
   await restored.app.stop();
 });

@@ -200,7 +200,7 @@ function create({Zotero,Services,IOUtils,PathUtils,rootURI,pluginID,version,pick
     async set(key,record){const op=intentChain.catch(()=>{}).then(async()=>{const next={...intents,[key]:record};await IOUtils.writeUTF8(intentPath,JSON.stringify(next),{tmpPath:intentPath+".tmp"});intents=next;});intentChain=op;await op;}
   };
   function hasProtectedIntent(task){return !!task.submissionReview||Object.values(intents).some(intent=>intent.doi===task.doi&&!["cancelled_before_send","rejected"].includes(intent.state));}
-  const copyCaptureSummary=value=>value?{...value,queuedTaskIDs:[...value.queuedTaskIDs]}:null;
+  const copyCaptureSummary=value=>value?{...value,queuedTaskIDs:[...(value.queuedTaskIDs||[])],itemResults:Array.isArray(value.itemResults)?value.itemResults.map(result=>({...result})):[]}:null;
   function taskForItem(item){
     const matches=tasks.filter(task=>task.libraryID===item.libraryID&&(task.itemKey&&item.key?task.itemKey===item.key:task.itemID===item.id));
     return matches.find(task=>active.has(task.id)||localRuns.has(task.id)||browserRuns.has(task.id)||browserHandoffs.has(task.id))||
@@ -556,6 +556,10 @@ function create({Zotero,Services,IOUtils,PathUtils,rootURI,pluginID,version,pick
       if(session.getStatus().hasCookies)api.refreshAccount().then(()=>Promise.allSettled([poll(),checkInTick()])).catch(()=>{});schedulePump();
     },
     getSnapshot(){const lookup=scope.FulltextAccessHistory?.createLookup?.(accessHistory,{now:Date.now()});return{version,cnki:cnkiController?.getSnapshot()||{enabled:true,state:"idle",checking:false,canImport:false,sessionRemembered:false},sourceSettings:JSON.parse(JSON.stringify(sourceSettings)),sourceCredentials:{...sourceCredentials},updateStatus:updater?.getSnapshot()||{state:"idle",currentVersion:version,autoUpdate:false},checkIn:checkInSnapshot(),tasks:tasks.map(t=>({...t,...(progressMessages.has(t.id)?{lastError:progressMessages.get(t.id)}:{}),sourceDiagnostics:t.sourceDiagnostics.map(value=>({...value})),cnkiRecord:t.cnkiRecord?{...t.cnkiRecord}:null,sourceReview:t.sourceReview?{...t.sourceReview,cnkiRecord:t.sourceReview.cnkiRecord?{...t.sourceReview.cnkiRecord}:null}:null,doiCheck:t.doiCheck?{...t.doiCheck}:null,submissionReview:t.submissionReview?{...t.submissionReview}:null,assistReceipt:t.assistReceipt?{...t.assistReceipt}:null,assistReview:t.assistReview?{...t.assistReview}:null,accessEvidence:t.accessEvidence?{...t.accessEvidence}:null,accessHint:accessHint(t,lookup),downloadStatus:downloadWatch?.getStatus?.(t.id)||null,downloadDiagnostics:downloadWatch?.getDiagnostics?.(t.id)||[],downloadCandidates:(downloadCandidates.get(t.id)||[]).map(c=>({id:c.id,filename:c.filename,message:c.message,reason:c.reason,related:c.related,candidateScore:c.candidateScore,titleSimilarity:c.titleSimilarity,detectedTitle:c.detectedTitle,detectedDOIs:[...c.detectedDOIs],evidence:c.evidence?JSON.parse(JSON.stringify(c.evidence)):null})),...(pendingPDFs.has(t.id)?{pendingFilename:pendingPDFs.get(t.id).filename,pendingSummary:pendingPDFs.get(t.id).summary,pendingTitle:pendingPDFs.get(t.id).paper.title}:{})})),settings:{...settings,downloadDirectories:[...settings.downloadDirectories],downloadDirectory:settings.downloadDirectories[0]||""},session:{...account,persistent:true,storageError:session?.getStatus().error},publisherSession:publisherSession?.getStatus()||{},messages:messages.map(m=>({...m})),messagesStatus:{...messagesStatus},selectedTaskId,captureSummary:copyCaptureSummary(captureSummary),currentBatch:currentBatch?JSON.parse(JSON.stringify(currentBatch)):null};},
+    getTaskStatuses(taskIDs){
+      const ids=new Set(Array.isArray(taskIDs)?taskIDs:[]);
+      return tasks.filter(task=>ids.has(task.id)).map(task=>({id:task.id,libraryID:task.libraryID,itemID:task.itemID,itemKey:task.itemKey,state:task.state,attachmentID:task.attachmentID,source:task.source,discoveryProvider:task.discoveryProvider,pdfHost:task.pdfHost,updatedAt:task.updatedAt,completedAt:task.completedAt,active:active.has(task.id),hasAssistance:!!(task.requestID||task.submissionReview||task.assistReview||task.allowAssist)}));
+    },
     async saveSourceSettings(value){
       if(!scope.FulltextSources)throw new Error("全文来源模块尚未就绪。");
       if(!value||typeof value!=="object"||!Number.isInteger(value.openalexDailyLimit)||value.openalexDailyLimit<1||value.openalexDailyLimit>1000)throw new Error("OpenAlex 本机每日下载上限须为 1 至 1000 的整数。");
@@ -642,12 +646,13 @@ function create({Zotero,Services,IOUtils,PathUtils,rootURI,pluginID,version,pick
       if(result.needsReview)await api.previewDownloadedPDF(id);
       return result;
     },
-    captureItems(items,{allowAssist=false}={}){
+    captureItems(items,{allowAssist=false,openPreferences=true,reuseExisting=false}={}){
       const selection=Array.from(items||[]),seen=new Set(),batchTaskIDs=new Set();
       const operation=captureChain.catch(()=>{}).then(async()=>{
-      const summary={id:++captureSequence,selected:selection.length,eligible:0,queued:0,skippedExistingPDF:0,retained:0,ignored:0,duplicates:0,failed:0,cancelled:false,unprocessed:0,at:now(),message:"",queuedTaskIDs:[]};
+      const summary={id:++captureSequence,selected:selection.length,eligible:0,queued:0,skippedExistingPDF:0,retained:0,ignored:0,duplicates:0,failed:0,cancelled:false,unprocessed:0,at:now(),message:"",queuedTaskIDs:[],itemResults:[]};
       for(const value of selection){
         if(stopped){summary.cancelled=true;break;}
+        let resultIdentity=null;
         try{
           const item=await captureItemParent(value);
           if(stopped){summary.cancelled=true;break;}
@@ -655,34 +660,41 @@ function create({Zotero,Services,IOUtils,PathUtils,rootURI,pluginID,version,pick
           const key=item.libraryID+":"+(item.key||item.id);
           if(seen.has(key)){summary.duplicates++;continue;}
           seen.add(key);summary.eligible++;
+          resultIdentity={libraryID:item.libraryID,itemID:item.id,itemKey:item.key||"",taskID:null};
           // Do this before creating or changing a task, including old history.
           const existingPDF=await scope.FulltextPublisher.findExistingPDF(item,{Zotero,IOUtils});
           if(stopped){summary.cancelled=true;break;}
-          if(existingPDF){summary.skippedExistingPDF++;continue;}
+          if(existingPDF){summary.skippedExistingPDF++;summary.itemResults.push({...resultIdentity,outcome:"existing_pdf"});continue;}
           const existing=taskForItem(item);
           if(existing){
             batchTaskIDs.add(existing.id);
+            resultIdentity.taskID=existing.id;
+            // External callers can attach to previous work without retrying a
+            // terminal task or changing an existing assistance authorization.
+            if(reuseExisting){summary.retained++;summary.itemResults.push({...resultIdentity,outcome:"retained"});continue;}
             const busy=active.has(existing.id)||localRuns.has(existing.id)||browserRuns.has(existing.id)||browserHandoffs.has(existing.id);
             const repair=existing.state==="imported"&&!busy;
             const retry=!busy&&!existing.requestID&&!existing.attachmentID&&!hasProtectedIntent(existing)&&
               ["not_found","needs_login","pending_login","needs_review","paused","error"].includes(existing.state);
             const fallback=allowAssist&&!busy&&!existing.requestID&&!existing.attachmentID&&!hasProtectedIntent(existing)&&
               ["not_found","needs_login","pending_login","needs_review","paused","error","manual_waiting","manual_review"].includes(existing.state);
-            if(!repair&&!retry&&!fallback){summary.retained++;continue;}
+            if(!repair&&!retry&&!fallback){summary.retained++;summary.itemResults.push({...resultIdentity,outcome:"retained"});continue;}
             downloadWatch?.cancel(existing.id);pendingPDFs.delete(existing.id);cancellations.set(existing.id,(cancellations.get(existing.id)||0)+1);
             const patch={state:"queued",acquisitionMode:"",lastError:"",nextCheckAt:null};
             if(repair){patch.attachmentID=null;patch.completedAt=null;patch.source="";patch.discoveryProvider="";patch.pdfHost="";patch.fulltextVersion="unknown";patch.downloadRoute="";}
             // An old successful public download must not silently authorize a new
             // paid request. Remote repairs retain their original request/budget.
             if(!existing.requestID){patch.allowAssist=allowAssist&&!hasProtectedIntent(existing);if(patch.allowAssist){patch.requestedPoints=settings.points;patch.acceptSiteMinimum=settings.acceptSiteMinimum;}}
-            await enqueue(existing.id,patch);if(!stopped)selectedTaskId=existing.id;summary.queued++;summary.queuedTaskIDs.push(existing.id);continue;
+            await enqueue(existing.id,patch);if(!stopped)selectedTaskId=existing.id;summary.queued++;summary.queuedTaskIDs.push(existing.id);summary.itemResults.push({...resultIdentity,outcome:"queued"});continue;
           }
           let doi="";try{doi=MODEL.normalizeDOI(item.getField("DOI")||item.getExtraField?.("DOI"));}catch(_){}
           const result=MODEL.addTask(tasks,{libraryID:item.libraryID,itemID:item.id,itemKey:item.key,doi,title:item.getField("title"),officialURL:itemURL(item),cnkiRecord:scope.FulltextCNKI?.fromItem(item)||null,state:"queued",requestedPoints:settings.points,acceptSiteMinimum:settings.acceptSiteMinimum,allowAssist});
           tasks=result.tasks;
           batchTaskIDs.add(result.task.id);
+          resultIdentity.taskID=result.task.id;
           if(result.added){selectedTaskId=result.task.id;summary.queued++;summary.queuedTaskIDs.push(result.task.id);}else summary.retained++;
-        }catch(error){if(stopped){summary.cancelled=true;break;}summary.failed++;Zotero.logError(new Error(safeError(error)));}
+          summary.itemResults.push({...resultIdentity,outcome:result.added?"queued":"retained"});
+        }catch(error){if(stopped){summary.cancelled=true;break;}summary.failed++;if(resultIdentity)summary.itemResults.push({...resultIdentity,outcome:"failed"});Zotero.logError(new Error(safeError(error)));}
       }
       summary.cancelled ||= stopped;
       summary.unprocessed=summary.selected-summary.queued-summary.skippedExistingPDF-summary.retained-summary.ignored-summary.duplicates-summary.failed;
@@ -690,7 +702,7 @@ function create({Zotero,Services,IOUtils,PathUtils,rootURI,pluginID,version,pick
         (summary.retained?"，保留已有任务 "+summary.retained+" 项":"")+(summary.duplicates?"，重复选择 "+summary.duplicates+" 项":"")+
         (summary.ignored?"，忽略不支持的条目 "+summary.ignored+" 项":"")+(summary.failed?"，检查失败 "+summary.failed+" 项":"")+
         (summary.cancelled?"；操作已停止，未处理 "+summary.unprocessed+" 项":"")+"。";
-      if(!stopped){captureSummary=summary;currentBatch={id:"batch-"+Date.now().toString(36)+"-"+summary.id,createdAt:summary.at,taskIDs:[...batchTaskIDs],summary:copyCaptureSummary(summary)};await save();if(!stopped){emit();api.openPreferences().catch(error=>Zotero.logError(new Error(safeError(error))));if(summary.queued)schedulePump();}}
+      if(!stopped){captureSummary=summary;currentBatch={id:"batch-"+Date.now().toString(36)+"-"+summary.id,createdAt:summary.at,taskIDs:[...batchTaskIDs],summary:copyCaptureSummary(summary)};await save();if(!stopped){emit();if(openPreferences)api.openPreferences().catch(error=>Zotero.logError(new Error(safeError(error))));if(summary.queued)schedulePump();}}
       return copyCaptureSummary(summary);
       });
       captureChain=operation;return operation;
