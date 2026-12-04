@@ -10,7 +10,7 @@ const source = fs.readFileSync(path.join(__dirname,'../src/publisher.js'),'utf8'
 const pdf = () => new TextEncoder().encode('%PDF-1.7\n' + '0'.repeat(1200) + '\n%%EOF\n');
 const html = body => '<!doctype html><html><head></head><body>' + body + '</body></html>';
 
-function setup({url='https://publisher.test/article/one',doi='',title='',extra='',pages={},rendered={},oa=[],sources,pdfIdentity,sourceSettings={},cnki,cnkiReferences,cnkiSettings={enabled:true},blockingObserver=true}={}) {
+function setup({url='https://publisher.test/article/one',doi='',title='',extra='',pages={},rendered={},oa=[],sources,pdfIdentity,sourceSettings={},cnki,cnkiReferences,cnkiSettings={enabled:true},blockingObserver=true,limits}={}) {
   const files=new Map(),attachments=[],requests=[],imports=[],progress=[],hidden=[],blockers=[];
   let nextID=100,tempID=0,renderedOnce=false,active=0,maxActive=0;
   const item={id:1,libraryID:1,isRegularItem:()=>true,getField(name){return {url,DOI:doi,title,extra}[name]||'';},getAttachments(){return attachments.map(value=>value.id);}};
@@ -38,7 +38,7 @@ function setup({url='https://publisher.test/article/one',doi='',title='',extra='
   }
   const scope={URL,Promise,Date,JSON,Set,Map,Uint8Array,ArrayBuffer,TextDecoder,TextEncoder};
   vm.runInNewContext(source,scope);
-  const publisher=scope.FulltextPublisher.create({Zotero,Services:{},IOUtils,PathUtils:path.posix,parseHTML,HiddenBrowser,BlockingObserver:blockingObserver?BlockingObserver:undefined,sources,pdfIdentity,cnki,cnkiReferences,getCNKISettings:()=>cnkiSettings,getSourceSettings:()=>sourceSettings});
+  const publisher=scope.FulltextPublisher.create({Zotero,Services:{},IOUtils,PathUtils:path.posix,parseHTML,HiddenBrowser,BlockingObserver:blockingObserver?BlockingObserver:undefined,sources,pdfIdentity,cnki,cnkiReferences,getCNKISettings:()=>cnkiSettings,getSourceSettings:()=>sourceSettings,limits});
   return {publisher,api:scope.FulltextPublisher,item,Zotero,IOUtils,files,attachments,requests,imports,hidden,blockers,progress,onProgress:info=>progress.push(info),maxActive:()=>maxActive};
 }
 
@@ -579,6 +579,48 @@ function sourceFixture(candidates,extra={}){
   const validated=[],prepared=[];
   return{validated,prepared,async discover(input){this.input=input;return{candidates,diagnostics:[{source:'pmc',code:'fixture',message:'Public dataset fixture'}]};},async validateURL(value){validated.push(value);const url=new URL(value);if(url.protocol!=='https:'||['127.0.0.1','localhost'].includes(url.hostname))throw Error('not public');return url.href;},async prepareRequest(candidate){prepared.push(candidate);return{url:candidate.url,headers:{Accept:'application/pdf',...(candidate.credentialScope?{Authorization:'Bearer fixture-secret'}:{})},timeout:1000};},parsePage(){return{candidates:[]};},...extra};
 }
+
+test('a ready configured PDF is not blocked by a hanging native OA resolver',async()=>{
+  const url='https://content.openalex.org/works/W123456789.pdf';let release,resolverCalls=0;
+  const sources=sourceFixture([{url,source:'openalex',kind:'pdf'}]);
+  const env=setup({doi:'10.1234/one',sources,pages:{[url]:{bytes:pdf(),type:'application/pdf'}},pdfIdentity:{async inspect(){return {status:'match'};}}});
+  const slow=new Promise(resolve=>{release=resolve;});
+  env.Zotero.Attachments.getFileResolvers=()=>[()=>{resolverCalls++;return slow;}];
+  const operation=env.publisher.acquire(env.item);
+  try {
+    const result=await Promise.race([operation,new Promise(resolve=>setTimeout(()=>resolve(null),200))]);
+    assert(result,'Configured source should complete without waiting for the native resolver');
+    assert.equal(result.source,'openalex');assert.equal(resolverCalls,0);assert.equal(env.imports.length,1);
+  } finally {release([]);await operation;}
+});
+
+test('a hanging native OA resolver times out and falls through to the publisher',async()=>{
+  const url='https://publisher.test/article/one';let release;
+  const env=setup({doi:'10.1234/one',sources:sourceFixture([]),limits:{resolverTimeoutMs:20},pages:{[url]:{bytes:pdf(),type:'application/pdf'}}});
+  const slow=new Promise(resolve=>{release=resolve;});
+  env.Zotero.Attachments.getFileResolvers=()=>[()=>slow];
+  const operation=env.publisher.acquire(env.item);
+  try {
+    const result=await Promise.race([operation,new Promise(resolve=>setTimeout(()=>resolve(null),200))]);
+    assert(result,'Native resolver must not keep the fallback waiting indefinitely');
+    assert.equal(result.source,'publisher');assert.equal(env.imports.length,1);
+    assert(result.sourceDiagnostics.some(row=>row.source==='open_access'&&row.code==='timeout'));
+  } finally {release([]);await operation;}
+});
+
+test('an API transfer that ignores transport timeout is aborted before another source is tried',async()=>{
+  const slow='https://slow.test/file.pdf',fast='https://dataset.test/fast.pdf';let cancelled=false,stop=false;
+  const sources=sourceFixture([{url:slow,source:'pmc',kind:'pdf'},{url:fast,source:'openalex',kind:'pdf'}],{
+    async prepareRequest(candidate){return {url:candidate.url,headers:{},timeout:20};}
+  });
+  const env=setup({doi:'10.1234/one',sources,pages:{[slow]:({options})=>{options.cancellerReceiver(()=>{cancelled=true;});return new Promise(()=>{});},[fast]:{bytes:pdf(),type:'application/pdf'}}});
+  const operation=env.publisher.acquire(env.item,{isCancelled:()=>stop});
+  try {
+    const result=await Promise.race([operation,new Promise(resolve=>setTimeout(()=>resolve(null),200))]);
+    assert(result,'A stalled transfer must not hide a ready alternative PDF');
+    assert(cancelled);assert.equal(result.source,'openalex');assert.equal(env.imports.length,1);
+  } finally {stop=true;await operation.catch(()=>{});}
+});
 test('API PDF identity is checked before import and publisher fallback is not contacted',async()=>{
   const url='https://dataset.test/file.pdf',sources=sourceFixture([{url,source:'pmc',version:'published',kind:'pdf'}]),checks=[];
   const env=setup({doi:'10.1234/one',sources,pages:{[url]:{bytes:pdf(),type:'application/pdf'}},pdfIdentity:{async inspect(file,paper,{bytes}){checks.push({file,paper,bytes});return{status:'match'};}}});

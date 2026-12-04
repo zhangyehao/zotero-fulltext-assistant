@@ -174,7 +174,9 @@
       challenge: challenge ? (cloudflare ? "cloudflare" : "verification") : null, mismatch: false };
   }
 
-  function create({ Zotero, Services, IOUtils, PathUtils, parseHTML, HiddenBrowser: BrowserClass, BlockingObserver: ObserverClass, publisherSession, pdfIdentity, sources, cnki = global.FulltextCNKI, cnkiReferences = global.FulltextCNKIReferences, getCNKISettings = () => ({ enabled: true }), getSourceSettings = () => ({}) }) {
+  function create({ Zotero, Services, IOUtils, PathUtils, parseHTML, HiddenBrowser: BrowserClass, BlockingObserver: ObserverClass, publisherSession, pdfIdentity, sources, cnki = global.FulltextCNKI, cnkiReferences = global.FulltextCNKIReferences, getCNKISettings = () => ({ enabled: true }), getSourceSettings = () => ({}), limits = {} }) {
+    const requestTimeoutMs = Math.max(1, Number(limits.requestTimeoutMs) || 30000);
+    const resolverTimeoutMs = Math.max(1, Number(limits.resolverTimeoutMs) || 15000);
     if (!Zotero || !Services || !IOUtils || !PathUtils || typeof parseHTML !== "function") throw new Error("出版社获取模块缺少运行依赖。");
     const inFlight = new Map();
     const siteQueues = new Map();
@@ -483,13 +485,20 @@
       if (!item?.id || !item.isRegularItem?.()) throw new Error("请选择已保存的普通文献条目。");
       const check = () => { if (isCancelled()) throw abort(); };
       const progress = (stage, message, url) => { check(); onProgress({ stage, message, url: url || null }); };
-      async function cancellable(operation, cancel = () => {}) {
+      async function cancellable(operation, cancel = () => {}, timeoutMs = requestTimeoutMs) {
         if (isCancelled()) { try { cancel(); } catch (_) {} throw abort(); }
+        const deadline = Date.now() + timeoutMs;
         let done = false;
         const monitor = (async () => {
           while (!done) {
-            if (isCancelled()) { cancel(); throw abort(); }
-            await Zotero.Promise.delay(150);
+            if (isCancelled()) { try { cancel(); } catch (_) {} throw abort(); }
+            if (Date.now() >= deadline) {
+              try { cancel(); } catch (_) {}
+              const error = new Error("Full-text source request timed out");
+              error.code = "timeout";
+              throw error;
+            }
+            await Zotero.Promise.delay(Math.min(150, Math.max(1, deadline - Date.now())));
           }
           return new Promise(() => {});
         })();
@@ -667,7 +676,7 @@
             cancellerReceiver(value) { cancel = value; },
             requestObserver(xhr) { xhr.addEventListener?.("progress", event => { if (event.loaded > MAX_PDF_BYTES) { exceeded = true; xhr.abort(); } }); },
           });
-          const response = await cancellable(operation, () => cancel());
+          const response = await cancellable(operation, () => cancel(), prepared.timeout || 20000);
           if (exceeded) throw new Error("下载文件超过上限。");
           const actual = response.responseURL || url;
           if (new URL(actual).href !== new URL(url).href) throw new Error("下载器返回了未经核验的重定向。");
@@ -931,31 +940,8 @@
         if (found) return found;
       }
       check();
-      if (config().enabled?.openAccess !== false && expectedDOI && typeof Zotero.Attachments.getFileResolvers === "function") {
-        progress("open_access", "正在尝试 Zotero 开放获取来源…", null);
-        const resolvers = Zotero.Attachments.getFileResolvers(item, ["oa"]);
-        for (const resolver of resolvers) {
-          check();
-          let entries;
-          try { entries = typeof resolver === "function" ? await cancellable(Promise.resolve(resolver())) : resolver; }
-          catch (error) { if (error.name === "AbortError") throw error; continue; }
-          for (const entry of (Array.isArray(entries) ? entries : [entries]).slice(0, MAX_CANDIDATES)) {
-            check();
-            if (global.FulltextSources && !global.FulltextSources.acceptsVersion(entry?.version, config().versionPreference)) continue;
-            const url = httpURL(typeof entry === "string" ? entry : entry?.url);
-            const pageURL = httpURL(entry?.pageURL);
-            if (url) {
-              const found = sources ? await trySource({url,source:"open_access",version:entry?.version || "unknown",kind:"pdf"}) : await tryCandidates([{ url, referrer: pageURL }], "open_access");
-              if (found) return found;
-            }
-            if (pageURL) {
-              const found = sources ? await trySource({url:pageURL,source:"open_access",version:entry?.version || "unknown",kind:"page"}) : await visitPage(pageURL, "open_access");
-              if (found) return found;
-            }
-          }
-        }
-      }
-      check();
+      // Configured providers stream verified candidates; do not put them behind
+      // a native resolver and its serial, potentially restricted landing pages.
       if (sources && (expectedDOI || pmcid)) {
         let streamed = false;
         const found = await sources.discover({ doi: expectedDOI, pmcid }, { isCancelled, onProgress,
@@ -976,6 +962,39 @@
           if (imported) return imported;
         }
       }
+      check();
+      if (config().enabled?.openAccess !== false && expectedDOI && typeof Zotero.Attachments.getFileResolvers === "function") {
+        progress("open_access", "正在尝试 Zotero 开放获取来源…", null);
+        const resolvers = Zotero.Attachments.getFileResolvers(item, ["oa"]);
+        for (const resolver of resolvers) {
+          check();
+          let entries;
+          try { entries = typeof resolver === "function" ? await cancellable(Promise.resolve().then(() => resolver()), () => {}, resolverTimeoutMs) : resolver; }
+          catch (error) {
+            if (error.name === "AbortError") throw error;
+            if (error.code === "timeout") {
+              sourceDiagnostics.push({ source: "open_access", code: "timeout", message: "开放获取解析器响应超时，已继续其他来源。" });
+              progress("source_timeout", "开放获取解析器响应超时，正在继续其他来源…", null);
+            }
+            continue;
+          }
+          for (const entry of (Array.isArray(entries) ? entries : [entries]).slice(0, MAX_CANDIDATES)) {
+            check();
+            if (global.FulltextSources && !global.FulltextSources.acceptsVersion(entry?.version, config().versionPreference)) continue;
+            const url = httpURL(typeof entry === "string" ? entry : entry?.url);
+            const pageURL = httpURL(entry?.pageURL);
+            if (url) {
+              const found = sources ? await trySource({url,source:"open_access",version:entry?.version || "unknown",kind:"pdf"}) : await tryCandidates([{ url, referrer: pageURL }], "open_access");
+              if (found) return found;
+            }
+            if (pageURL) {
+              const found = sources ? await trySource({url:pageURL,source:"open_access",version:entry?.version || "unknown",kind:"page"}) : await visitPage(pageURL, "open_access");
+              if (found) return found;
+            }
+          }
+        }
+      }
+      check();
       if (config().enabled?.publisher !== false) {
       for (const url of starts) {
         if (challengeKind && new URL(url).hostname === "doi.org") continue;
