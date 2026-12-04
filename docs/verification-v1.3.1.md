@@ -1,6 +1,6 @@
 # 1.3.1 验收记录
 
-**状态：候选验收通过，待正式发行。** 更新于 2026-12-04。1.3.0 已正式发布，但真实 Node 默认 `fetch` 被 403 误拦，因此本版独立构建、验证和发行，不覆盖旧资产。
+**状态：验收、正式发行与公开资产核验通过。** 更新于 2026-12-04。1.3.0 已正式发布，但真实 Node 默认 `fetch` 被 403 误拦，因此本版独立构建、验证和发行，不覆盖旧资产。
 
 | 项目 | 当前记录 |
 | --- | --- |
@@ -20,8 +20,10 @@
 | 外部 RIS helper | 独立调用方的 **30 项纯模拟测试通过**，不随 XPI 或本仓库源码包发行，不计入上述插件测试数量 |
 | 四平台 CI | [47254685779](https://github.com/zhangyehao/zotero-fulltext-assistant/actions/runs/47254685779)：Windows、Linux、macOS ARM64 与 Intel 四组全部通过 |
 | 日常 Zotero 安装与无授权探测 | 界面安装并启用同一候选包；外部 Node 无 key 的 `status` 返回 **401**，`GET /api/` 返回 **200**；未读取凭据或创建任务 |
-| 草稿与正式发行 | 待核实 |
-| 公开更新与第三方市场 | 待发行后独立核实 |
+| 最终标签提交 CI | `4a8d21b4a0da58f7ed6f73bb24e8304276a26bd5`；[47255481679](https://github.com/zhangyehao/zotero-fulltext-assistant/actions/runs/47255481679) 四平台通过；该提交仅补验收文档，XPI 字节不变 |
+| 草稿与正式发行 | [准备 47255649358](https://github.com/zhangyehao/zotero-fulltext-assistant/actions/runs/47255649358) 与 [发布 47255896818](https://github.com/zhangyehao/zotero-fulltext-assistant/actions/runs/47255896818) 通过；Release `468630123`，2026-12-04 **03:00:56 UTC** 发布为稳定 latest |
+| 公开资产与更新清单 | 2026-12-04 **03:02:15 UTC** 无凭据/Cookie 下载五份资产，全部逐字节匹配；`latest/download/updates.json` 也匹配本版清单 |
+| 第三方市场 | 2026-12-04 **03:02:07 UTC** 查询 syt2 与中文目录均仍为 **1.2.0**；既有来源条目正常，新版等待采集 |
 
 ## Windows 原生与真实调用方结果
 
@@ -42,5 +44,7 @@ Mac ARM64 原生检查于 2026-12-04 **02:51:31.336–02:51:33.872 UTC** 完成�
 ## 验证边界
 
 模拟请求中手工添加一个头只能证明判断分支，不能代替真实调用方协议。本轮 Windows 与两种 Mac 架构已记录精确安装包哈希、Zotero / Node 版本及实际结果；Linux 仅有 CI，没有原生 Zotero 验收。测试仍使用隔离文库及合成数据，不据此推定真实论文下载、机构登录或完整进程重启后的会话恢复。
+
+发行后的公开下载核验未使用 GitHub 凭据或 Cookie，通过当前已有本机代理连接 HTTPS。五份资产包括 XPI、源码 ZIP、更新清单、校验清单和 release manifest。日常 Zotero 采用界面从文件安装；本轮未另测较低版本经公开源的完整原生自动更新安装，不把匿名清单可用写成此项已通过。发布后只补充 `main` 文档，保留已发布标签及资产原样。
 
 1.3.0 已发布的结果和缺陷见 [历史验收记录](verification-v1.3.0.md)；本版功能见 [更新说明](release-v1.3.1.md)。
