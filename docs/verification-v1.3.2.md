@@ -1,6 +1,6 @@
 # 1.3.2 验收记录
 
-2026-12-04。已获正式更新发布授权，本地回归与 Windows 原生验收通过；远端 CI、Mac 与公开发行待本轮完成。隔离测试不代表日常实例已更新。
+2026-12-04。已获正式更新发布授权，本地回归、四平台 CI、Windows 与两种 Mac 原生验收通过；待正式发行。隔离测试不代表日常实例已更新。
 
 ## 修复范围
 
@@ -25,10 +25,13 @@
 | Windows 原生 Zotero | 10.0.8 / WINNT / x86_64-msvc，47/47 通过 |
 | 外部 Node | 24.13.0，默认 fetch 请求头，14/14 通过，退出码 0 |
 | 隔离进程退出 | 正常退出，无残留，不强制关闭日常实例 |
-| macOS / Linux 本轮 | 未执行，不沿用旧版成绩 |
+| macOS ARM64 本轮 | macOS 15.8.2 / aarch64-gcc3 / Zotero 10.0.8，原生47/47；Node 24.22.3 外部检查14/14，两进程退出码均0 |
+| macOS Intel 本轮 | macOS 15.7.9 / x86_64-gcc3 / Zotero 10.0.8，原生47/47；Node 24.19.0 外部检查14/14，两进程退出码均0 |
+| 四平台 CI | [47266462555](https://github.com/zhangyehao/zotero-fulltext-assistant/actions/runs/47266462555) Windows、Linux、macOS ARM64 与 Intel 全部通过；Linux未执行原生Zotero |
+| Mac 原生工作流 | [47266462494](https://github.com/zhangyehao/zotero-fulltext-assistant/actions/runs/47266462494) 两组通过，实际XPI均匹配上表哈希；实现提交 `dd3b1193643d2af2178b1354f2fd39baee324ef5` |
 | 日常文库安装 | 已获更新授权，待界面安装并核对实际版本 |
 | 真实文献重新下载 | 未执行；已有 PDF 不重复下载 |
-| 公开发行 | 未创建标签、推送或发布 |
+| 公开发行 | 实现与验收资料已推送，待最终标签及正式发布 |
 
 原生检查使用全新隔离配置、合成文献/PDF 和仅限测试配置的授权，验证精确 XPI 的加载、原生能力及外部调用方接口；不等于真实网站耗时或机构登录验证。
 
