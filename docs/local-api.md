@@ -2,7 +2,9 @@
 
 从 1.3.0 起，已获 Zotero 本机 API 授权的工具可以把个人文库中的指定条目交给全文助手，在后台排队获取 PDF，并查询结果。适合 RIS 导入后继续补全文等场景。插件提供全文接口，不负责解析或导入 RIS；外部导入 helper 单独维护，不包含在 XPI 或本仓库源码包内。
 
-Windows 和 macOS 使用同一个接口和安装包，Zotero 安装范围保持 **10.0.7–10.0.***。本版实际测试范围见 [验收记录](verification-v1.3.0.md)。
+**Node.js 内置 `fetch` 调用最低要求 1.3.1。** 已发布的 1.3.0 会把 Node 默认附带的 `Sec-Fetch-Mode: cors` 误判为网页并返回 `403 BROWSER_REQUEST_REJECTED`；它并不能证明授权失败。请升级至含修复的 1.3.1 或更新正式版。1.3.1 对此请求头作兼容处理，原生 key、Server-ID 和网页请求限制继续保留。
+
+Windows 和 macOS 使用同一个接口和安装包，Zotero 安装范围保持 **10.0.7–10.0.***。本版实际测试与发行状态见 [验收记录](verification-v1.3.1.md)；1.3.0 的发现过程保留在 [历史验收记录](verification-v1.3.0.md)。
 
 ## 调用前提
 
@@ -90,7 +92,7 @@ Zotero 正在运行、全文助手已启用，且 Zotero 自带的本机 API 已
 
 ## 跨平台 Node.js 示例
 
-以下代码可保存为 `fulltext-request.mjs`，使用带内置 `fetch` 的 Node.js 20 或更新版本。由调用方的启动程序从安全存储设置 `ZOTERO_LOCAL_API_KEY` 和 `ZOTERO_SERVER_ID` 两个环境变量；示例不输出它们，也不自动授权。不要把真实 key 复制到下面的运行命令中。
+以下代码可保存为 `fulltext-request.mjs`，使用带内置 `fetch` 的 Node.js 20 或更新版本，以及全文助手 **1.3.1 或以后**。由调用方的启动程序从安全存储设置 `ZOTERO_LOCAL_API_KEY` 和 `ZOTERO_SERVER_ID` 两个环境变量；示例不输出它们，也不自动授权。不要把真实 key 复制到下面的运行命令中。
 
 ```javascript
 const [operation, requestId, ...itemKeys] = process.argv.slice(2);
@@ -162,6 +164,7 @@ node fulltext-request.mjs status 02f4c2da-7827-4ca1-8078-d28fd8725de5
 | --- | --- |
 | 连接被拒绝或没有接口 | 检查 Zotero 是否运行、本机 API 是否由用户启用、插件是否为支持此接口的版本；不自动更改开关。 |
 | 原生授权或 Server-ID 错误 | 在调用方核对当前实例与已有授权；不要改用旧实例的凭据或绕过原生检查。 |
+| Node 在 1.3.0 收到 `403 BROWSER_REQUEST_REJECTED` | 这是已知默认请求头兼容缺陷，升级至含修复的 1.3.1 或以后；不要把它当作 401 而反复重新授权。 |
 | `400 INVALID_ITEM_KEYS` / `404 ITEM_NOT_FOUND` | 核对个人文库条目 key、普通文献类型、删除状态；附件与笔记不能直接提交。 |
 | `403 ASSIST_NOT_ALLOWED` | 只提交 `allowAssist: false`；科研通求助由用户在插件中明确操作。 |
 | `409 REQUEST_CONFLICT` | 使用原始列表查询旧请求；确为另一批次时创建另一个请求 ID。 |

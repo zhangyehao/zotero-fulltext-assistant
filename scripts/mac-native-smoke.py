@@ -114,6 +114,25 @@ def prepare(xpi: Path, work: Path) -> dict:
     return marker
 
 
+def run_external_node(work: Path, environment: dict) -> int:
+    """Run the real external client; its fixture and key stay outside artifacts."""
+    report_path = work / "node-report.json"
+    node = shutil.which("node")
+    try:
+        if not node:
+            raise RuntimeError("Node executable unavailable")
+        result = subprocess.run([node, str(Path(__file__).with_name("local-api-node-client.mjs")),
+                                 str(work / "node-fixture.json")], env=environment,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=55)
+        (work / "node-client.log").write_bytes(result.stdout)
+        if report_path.is_file():
+            return result.returncode
+    except Exception:
+        pass
+    write_json(report_path, {"ok": False, "error": "EXTERNAL_NODE_EXECUTION_FAILED", "checks": []})
+    return 1
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--xpi", type=Path, required=True)
@@ -137,6 +156,7 @@ def main() -> int:
         print(json.dumps(summary))
         return 0
     process = None
+    node_started = False
     started = time.monotonic()
     try:
         environment = os.environ.copy()
@@ -149,7 +169,13 @@ def main() -> int:
                                        stdout=log, stderr=subprocess.STDOUT, env=environment, start_new_session=True)
             summary["nativeExecuted"] = True
             try:
-                process.wait(timeout=args.timeout)
+                while process.poll() is None:
+                    if not node_started and (work / "node-fixture.json").is_file():
+                        node_started = True
+                        summary["externalNodeExitCode"] = run_external_node(work, environment)
+                    if time.monotonic() - started >= args.timeout:
+                        raise subprocess.TimeoutExpired(process.args, args.timeout)
+                    time.sleep(0.1)
             except subprocess.TimeoutExpired:
                 summary["error"] = "NATIVE_PROCESS_TIMEOUT"
                 os.killpg(process.pid, signal.SIGTERM)
@@ -163,8 +189,12 @@ def main() -> int:
         if report_path.is_file():
             result = json.loads(report_path.read_text(encoding="utf-8"))
             summary["driver"] = result
+            node_path = work / "node-report.json"
+            if node_path.is_file():
+                summary["externalNode"] = json.loads(node_path.read_text(encoding="utf-8"))
             summary["ok"] = (not summary.get("error") and process.returncode == 0 and result.get("ok") is True
-                             and result.get("testedXPIsha256") == marker["xpiSHA256"] and result.get("version") == marker["version"])
+                             and result.get("testedXPIsha256") == marker["xpiSHA256"] and result.get("version") == marker["version"]
+                             and summary.get("externalNodeExitCode") == 0 and summary.get("externalNode", {}).get("ok") is True)
         else:
             summary.setdefault("error", "NATIVE_DRIVER_REPORT_MISSING")
     except Exception:

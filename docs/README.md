@@ -9,7 +9,7 @@
 - [全文来源、API 和配置说明](fulltext-sources.md)
 - [知网文献、元数据、参考文献与全文](cnki.md)
 - [本机后台全文接口与调用示例](local-api.md)
-- [1.3.0 更新说明](release-v1.3.0.md) · [验收记录](verification-v1.3.0.md)
+- [1.3.1 更新说明](release-v1.3.1.md) · [验收记录](verification-v1.3.1.md)
 - [维护者发布与更新指南](PUBLISHING.md)
 - [后续更新注意事项与踩坑记录](UPDATING.md)
 - [隐私与本地数据](../PRIVACY.md)
@@ -19,6 +19,7 @@
 
 | 版本 | 记录 |
 | --- | --- |
+| 1.3.0 | [更新说明](release-v1.3.0.md) · [验收记录](verification-v1.3.0.md)：已发布，存在 Node fetch 误拦问题 |
 | 1.2.0 | [更新说明](release-v1.2.0.md) · [验收记录](verification-v1.2.0.md) |
 | 1.1.2 | [更新说明](release-v1.1.2.md) · [验收记录](verification-v1.1.2.md) |
 | 1.1.1 | [更新说明](release-v1.1.1.md) · [验收记录](verification-v1.1.1.md) |

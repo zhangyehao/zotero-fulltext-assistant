@@ -1,5 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const http = require('node:http');
 const { create } = require('../src/local-api.js');
 
 const prefix = '/api/users/:userID/fulltext-assistant/v1/';
@@ -124,12 +125,55 @@ test('normalizes native object headers and standard Headers without trusting bro
   const mixed = { ...e.request().headers, HOST: 'localhost:23119' }; delete mixed.Host;
   assert.equal((await e.invoke('capture', { headers: mixed }))[0], 202);
   for (const extra of [{ Origin: 'https://example.test' }, { ORIGIN: 'null' }, { Origin: '' },
-    { 'Sec-Fetch-Site': 'none' }, { 'Sec-Fetch-Mode': 'cors' }, { 'User-Agent': 'Mozilla/5.0' },
+    { 'Sec-Fetch-Site': 'none' }, { 'Sec-Fetch-Mode': 'navigate' }, { 'User-Agent': 'Mozilla/5.0' },
     { Origin: 'https://example.test', 'X-Zotero-Connector-API-Version': '3', 'Zotero-Allowed-Request': 'true' }]) {
     const result = await e.invoke('capture', { headers: { ...e.request().headers, ...extra } });
     assert.equal(result[0], 403); assert.equal(error(result), 'BROWSER_REQUEST_REJECTED');
   }
   assert.equal(e.nativeCalls.length, 2);
+});
+
+test('Node fetch mode cors alone is accepted without weakening browser or native authorization checks', async () => {
+  const e = setup(); e.api.start();
+  const nodeHeaders = { ...e.request().headers, 'sec-fetch-mode': 'cors' };
+  for (const operation of ['capture', 'status']) {
+    assert.equal((await e.invoke(operation, { headers: nodeHeaders }))[0], operation === 'capture' ? 202 : 200);
+    assert.equal((await e.invoke(operation, { headers: { ...nodeHeaders, 'Zotero-API-Key': '' } }))[0], 401);
+    for (const extra of [{ Origin: 'https://example.test' }, { Origin: 'null' }, { 'User-Agent': 'Mozilla/5.0' },
+      { 'Sec-Fetch-Site': 'none' }, { 'Sec-Fetch-Dest': 'empty' }, { 'Sec-Fetch-User': '?1' },
+      { 'Sec-Fetch-Unknown': 'cors' }, { 'sec-fetch-mode': 'no-cors' }, { 'sec-fetch-mode': 'navigate' },
+      { 'sec-fetch-mode': '' }, { 'sec-fetch-mode': 'same-origin' }]) {
+      const response = await e.invoke(operation, { headers: { ...nodeHeaders, ...extra } });
+      assert.equal(response[0], 403); assert.equal(error(response), 'BROWSER_REQUEST_REJECTED');
+    }
+  }
+  assert.equal(e.calls.length, 2);
+});
+
+test('actual unmodified Node fetch headers remain usable by the local endpoint', async () => {
+  const e = setup(); e.api.start();
+  let observed;
+  const server = http.createServer((request, response) => {
+    observed = { ...request.headers };
+    response.writeHead(200, { Connection: 'close', 'Content-Type': 'application/json' });
+    response.end('{}');
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const headers = { ...e.request().headers }; delete headers.Host; delete headers['User-Agent'];
+    const request = await fetch(`http://127.0.0.1:${server.address().port}/fixture`, {
+      method: 'POST', headers, body: JSON.stringify(e.request().data)
+    });
+    await request.text();
+    assert.equal(observed['sec-fetch-mode'], 'cors');
+    assert.equal(observed.origin, undefined);
+    assert.equal((await e.invoke('capture', { headers: observed }))[0], 202);
+    assert.equal((await e.invoke('status', { headers: observed }))[0], 200);
+    assert.equal(e.calls.length, 2);
+  } finally {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  }
 });
 
 test('restricts Host to native loopback names and never accepts URL credentials', async () => {

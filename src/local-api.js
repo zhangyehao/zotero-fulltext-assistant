@@ -66,7 +66,12 @@
             if (typeof host !== "string" || !/^(?:127\.0\.0\.1|\[::1\]|localhost)(?::[0-9]+)?$/i.test(host)) {
               return reject(this, 400, "INVALID_HOST");
             }
-            if (headers.has("origin") || [...headers.keys()].some(name => name.startsWith("sec-fetch-"))
+            // Node's built-in fetch sends Sec-Fetch-Mode: cors too. That header
+            // alone is not browser evidence; retain the native key and server-ID
+            // checks and reject the remaining browser fetch metadata.
+            const browserMetadata = [...headers.entries()].some(([name, value]) => name.startsWith("sec-fetch-")
+              && (name !== "sec-fetch-mode" || value !== "cors"));
+            if (headers.has("origin") || browserMetadata
                 || /^\s*Mozilla\//i.test(String(headers.get("user-agent") || ""))) {
               return reject(this, 403, "BROWSER_REQUEST_REJECTED");
             }

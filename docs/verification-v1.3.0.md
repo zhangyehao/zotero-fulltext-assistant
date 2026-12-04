@@ -1,6 +1,6 @@
 # 1.3.0 验收记录
 
-**状态：候选验收通过，待正式发行。** 更新于 2026-12-04。本地回归、四平台 CI 及 Windows / 两种 Mac 架构原生检查均已通过；正式发布、公开更新与市场展示需分别核实。
+**状态：已正式发布，真实外部 Node 调用发现兼容缺陷。** 更新于 2026-12-04。原回归与原生结果保留各自范围，不能覆盖后来发现的 Node 默认请求头误拦。修复在 1.3.1 独立验收，不移写为 1.3.0 成绩。
 
 | 项目 | 当前记录 |
 | --- | --- |
@@ -10,14 +10,23 @@
 | 本地 Node 回归 | **891 项通过** |
 | 设置 DOM | **通过** |
 | Python 构建与发行测试 | **32 项通过**；生产模块计数已随新增两个模块更新 |
-| 当前候选 XPI SHA-256 | `d2ed1add061035c09de7e3f33c11f050da7b8b2194b817df18e93c54435a7711`；最终发布前须再次核对 |
+| 已发行 XPI SHA-256 | `d2ed1add061035c09de7e3f33c11f050da7b8b2194b817df18e93c54435a7711` |
 | 四平台 CI | [47251601470](https://github.com/zhangyehao/zotero-fulltext-assistant/actions/runs/47251601470)：Windows、Linux、macOS ARM64 与 Intel 四组全部通过 |
 | Windows 原生 HTTP / 任务 / 热重载检查 | Zotero **10.0.8** / `WINNT` / `x86_64-msvc`，**44/44 通过**；观察到正常退出，无残留测试进程，未强制关闭 |
 | macOS ARM64 原生检查 | macOS **15.8.2** / `arm64`，Zotero **10.0.8** / `aarch64-gcc3`，**44/44 通过**，进程退出码 **0** |
 | macOS Intel 原生检查 | macOS **15.7.9** / `x86_64`，Zotero **10.0.8** / `x86_64-gcc3`，**44/44 通过**，进程退出码 **0** |
 | Mac 原生工作流 | [47251601453](https://github.com/zhangyehao/zotero-fulltext-assistant/actions/runs/47251601453)，两组使用上述同一候选 XPI |
 | 外部 RIS helper | 本机独立 skill 的 **30 项纯模拟测试通过**；不随插件或本仓库源码包发行，不计入上述插件测试数量 |
-| 正式 Release、公开更新与第三方市场 | 待发行后独立核实 |
+| 正式 Release | 2026-12-04 **02:37:17 UTC** 发布；[发布工作流 47252944667](https://github.com/zhangyehao/zotero-fulltext-assistant/actions/runs/47252944667) 成功 |
+| 匿名发行资产 | 五份资产下载及校验通过；不代表真实调用方协议已验证 |
+| 真实外部 Node fetch | 发布后发现 **403 误拦**，详见下文 |
+| 第三方市场 | 独立采集状态不由 Release 发布成功推定 |
+
+## 发布后发现的 Node 兼容缺陷
+
+在日常 Zotero 安装正式 1.3.0 后，从真实外部 Node 进程使用内置 `fetch` 请求本机接口，即使没有 Origin，也返回 `403 BROWSER_REQUEST_REJECTED`。Node 使用的 Undici 默认附带 `Sec-Fetch-Mode: cors`，而 1.3.0 将全部 `Sec-Fetch-*` 头都作为网页来源拒绝。
+
+下面的 44 项原生测试使用 Zotero 内部 HTTP 客户端，因此没有触发外部 Node 的默认请求头，未覆盖这条真实调用路径。后续验证须包含独立外部进程发起的请求。此缺陷通过更高版本修复，不能覆写已经分发的 1.3.0 资产；Node 调用建议升级至含修复的 1.3.1 或以后，见 [该版验收记录](verification-v1.3.1.md)。
 
 ## 本轮回归与原生范围
 

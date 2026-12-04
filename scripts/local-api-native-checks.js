@@ -15,7 +15,7 @@
     const originalResolvers = Zotero.Attachments.getFileResolvers;
     const originalPrompt = Zotero.Server.LocalAPI._promptForAuthorization;
     const originalCapture = app.captureItems;
-    let prompts = 0, captures = 0;
+    let prompts = 0, captures = 0, externalApp, externalOriginalCapture;
     const preferencesCount = () => [...Services.wm.getEnumerator("zotero:pref")].filter(win => !win.closed).length;
     const preferencesBefore = preferencesCount();
     const fixtureError = code => Object.assign(new Error(code), { code });
@@ -126,7 +126,39 @@
       check("native_api_request_survives_plugin_reload", restored.status === 200 && restored.body?.requestId === requestId
         && restored.body?.summary?.skippedExistingPDF === 1 && Zotero.FulltextAssistant.getSnapshot().tasks.length === 1);
       check("native_api_persistent_authorization_reused", prompts === 0);
+
+      // The internal XHR checks above do not reproduce Node/undici's automatic
+      // Sec-Fetch-Mode header. Hand a new synthetic batch to a separate Node
+      // process launched by the Python harness and wait for its real HTTP proof.
+      const nodeExisting = await item(marker.pdfTitle);
+      const nodeMissing = await item("Synthetic external Node item without PDF");
+      await Zotero.Attachments.importFromFile({ file: PathUtils.join(marker.work, "synthetic-paper.pdf"),
+        parentItemID: nodeExisting.id, contentType: "application/pdf" });
+      externalApp = Zotero.FulltextAssistant;
+      externalOriginalCapture = externalApp.captureItems;
+      let nodeCaptures = 0;
+      externalApp.captureItems = function (...args) {
+        nodeCaptures++;
+        return externalOriginalCapture.apply(this, args);
+      };
+      const nodeFixture = { kind: "fulltext-isolated-node-fetch-v1", origin, key: marker.localAPI.key,
+        serverID, version: marker.version, xpiSHA256: marker.xpiSHA256,
+        requestId: "00000000-0000-4000-8000-000000000132", itemKeys: [nodeExisting.key, nodeMissing.key] };
+      const fixturePath = PathUtils.join(marker.work, "node-fixture.json");
+      await IOUtils.writeUTF8(fixturePath, JSON.stringify(nodeFixture), { tmpPath: fixturePath + ".tmp" });
+      const nodeReportPath = PathUtils.join(marker.work, "node-report.json");
+      await waitFor(() => IOUtils.exists(nodeReportPath), "EXTERNAL_NODE_REPORT_TIMEOUT", 60000);
+      const nodeReport = JSON.parse(await IOUtils.readUTF8(nodeReportPath));
+      check("external_node_default_fetch_checks_passed", nodeReport.ok === true
+        && nodeReport.version === marker.version && nodeReport.testedXPIsha256 === marker.xpiSHA256
+        && nodeReport.checks.length >= 14 && nodeReport.checks.every(value => value.ok === true));
+      const afterNode = externalApp.getSnapshot().tasks;
+      check("external_node_precise_batch_and_replay", nodeCaptures === 1 && afterNode.length === tasks.length + 1
+        && afterNode.filter(value => value.itemID === nodeMissing.id && value.allowAssist === false && !value.requestID).length === 1
+        && afterNode.every(value => value.itemID === missing.id || value.itemID === nodeMissing.id));
+      check("external_node_no_extra_preferences_or_authorization_prompt", preferencesCount() === preferencesBefore && prompts === 0);
     } finally {
+      if (externalApp && externalOriginalCapture) externalApp.captureItems = externalOriginalCapture;
       app.captureItems = originalCapture;
       Zotero.HTTP.request = originalRequest;
       Zotero.Attachments.getFileResolvers = originalResolvers;
