@@ -8,3 +8,21 @@
 - 新增 10 项下载回归，覆盖传统交叉引用表、交叉引用流、无长度和压缩传输、不同内容待确认、206 与截断、错误页、无效偏移、备用免费线路、错文及身份不足、已有附件补采纳、暂停和令牌等待期间关联变化。
 - 全量 Node 906 项、设置 DOM 测试、Python 构建及发布 32 项通过。设置测试覆盖旧出版社提示、无关空目录统计与主动目录检查。
 - 合成下载中的采纳与消息操作使用测试替身，不向实际账号发出请求。
+- 仓库外的本机 HTTP 回放：独立 Node 24.13.0 的 `fetch` 向临时回环地址发送了 14 次请求，8 个场景通过。覆盖明文、gzip、分块、网页后免费线路恢复、截断、部分响应、错误 DOI、等长不同内容。使用实际匹配逻辑和受控文本提取器；未以此代替 Zotero PDFWorker 或真实科研通测试。
+
+## 原生与发布验证
+
+标签 `v1.3.3` 指向 `236143f9f22a912cdd4bedeb69af6a9c55194364`。[四平台 CI](https://github.com/zhangyehao/zotero-fulltext-assistant/actions/runs/51336471330) 与 [两种 Mac 原生验证](https://github.com/zhangyehao/zotero-fulltext-assistant/actions/runs/51336471253) 全部通过。三个原生环境都加载下列同一 XPI，各完成 47/47 项隔离检查及 14/14 项外部 Node 客户端检查，进程正常退出。
+
+| 系统 | Zotero | Node |
+| --- | --- | --- |
+| Windows x64 | 10.0.11 | 24.13.0 |
+| macOS Apple 芯片 | 10.0.8 | 24.24.0 |
+| macOS Intel | 10.0.8 | 24.24.0 |
+
+Windows 首次使用旧测试脚本时，因固定要求 10.0.8 而在版本检查处退出。核实本机为 10.0.11 后，使用该版本约束在全新隔离配置重跑通过。Linux 只执行 CI，未启动原生 Zotero。
+
+- 安装包 SHA-256：`a2d1ffab87375469200d619021d95a7814be7c8a246c6ec1febb48d899e1f5a3`，1,881,202 字节。源码 ZIP SHA-256：`e908ac0867cfa4ab4ba7d5c908a4bfd5ea275ffc91f80932ba872864e518ee98`。
+- [准备草稿](https://github.com/zhangyehao/zotero-fulltext-assistant/actions/runs/51338022046)及[发布稳定版](https://github.com/zhangyehao/zotero-fulltext-assistant/actions/runs/51338378417)完成。2026-12-23 13:00:56 UTC 正式成为 latest；13:01:36 UTC 匿名取得五份资产及 latest 更新清单，与本地构建逐字节一致。
+- Windows 隔离环境从原版 1.3.2 通过公开入口发现、原生安装并加载 1.3.3，15/15 项通过。核对插件启用、更新包哈希、模拟原任务的 ID、错误状态、求助关联、积分、下载线路、尝试次数和设置保持一致，再次检查显示最新。未触发真实求助、下载、结算或已读；本次验证不代表任何日常配置已自动升级。
+- 13:01:23 UTC 两个社区目录（syt2 Zotero 10 和中文社区）各有一个条目，当时仍显示 1.3.2，等待采集。
