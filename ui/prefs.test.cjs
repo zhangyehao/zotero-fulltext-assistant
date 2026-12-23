@@ -866,8 +866,10 @@ async function siteControls(mode = "request") {
   assert.match(taskRow("route-highspeed").querySelector(".fta-row-meta").textContent, /来源：科研通 · 积分待核实 · 免积分高速/);
   for (const id of ["route-old", "route-local", "route-unknown"]) assert.doesNotMatch(taskRow(id).querySelector(".fta-row-meta").textContent, /普通线路|免积分高速|__proto__|\[object Object\]/, "only recorded AbleSci routes are shown");
   filterButton("unfinished").click();
-  model.tasks = [{ id: "route-running", title: "正在获取应助文件", itemID: 620, state: "downloading", requestID: "RouteReady", requestedPoints: 10, pointsVerified: true, downloadRoute: "highspeed" }];
+  const priorPublisherAccess = { accessHint: { scope: "host_hint" }, accessEvidence: { kind: "human_verification" } };
+  model.tasks = [{ id: "route-running", title: "正在获取应助文件", itemID: 620, state: "downloading", requestID: "RouteReady", requestedPoints: 10, pointsVerified: true, downloadRoute: "highspeed", ...priorPublisherAccess }];
   renderListener();
+  assert.doesNotMatch(taskRow("route-running").textContent, /同一站点|真人验证/);
   assert.match(taskRow("route-running").querySelector(".fta-row-meta").textContent, /来源：科研通 · 免积分高速/);
   assert.match(taskRow("route-running").querySelector(".fta-row-meta").textContent, /悬赏 10 积分/);
   assert.doesNotMatch(taskRow("route-running").querySelector(".fta-row-meta").textContent, /求助预算/);
@@ -878,8 +880,22 @@ async function siteControls(mode = "request") {
   model.tasks[0].state = "available";
   renderListener();
   assert.doesNotMatch(taskRow("route-running").querySelector(".fta-row-meta").textContent, /来源：科研通|普通线路|免积分高速/, "a stale prior attempt is not presented as the next route before download starts");
-  Object.assign(model.tasks[0], { state: "error", requestURL: "https://www.ablesci.com/assist/detail?id=RouteReady", acquisitionMode: "browser" });
+  app.recheckDownloadedPDFs = async id => {
+    const task = model.tasks.find(value => value.id === id);
+    Object.assign(task, { state: "manual_waiting", acquisitionMode: "manual" });
+    task.downloadStatus.watching = true;
+    renderListener();
+  };
+  Object.assign(model.tasks[0], {
+    state: "error", requestURL: "https://www.ablesci.com/assist/detail?id=RouteReady", acquisitionMode: "browser",
+    lastError: "下载文件大小与网站记录不一致，请重试或在网页核对文件。",
+    downloadStatus: { watching: false, scanned: 0, related: 0, unreadable: 0, unrelated: 0, mismatched: 0 }
+  });
   renderListener();
+  assert.match(taskRow("route-running").textContent, /下载文件大小与网站记录不一致/);
+  assert.doesNotMatch(taskRow("route-running").textContent, /同一站点|真人验证/, "a publisher challenge cannot explain a failed AbleSci transfer");
+  assert.equal(taskRow("route-running").querySelector(".fta-download-details"), null, "an inactive empty folder scan does not describe the remote transfer");
+  assert.equal(rowButton("检查已下载文件").disabled, false);
   assert.equal(rowButton("专用 Edge 自动获取"), undefined, "existing requests cannot enter publisher browser capture");
   assert.equal(rowButton("继续专用 Edge 获取"), undefined, "a legacy browser marker does not hide existing-request controls");
   assert.equal(rowButton("重试专用 Edge 获取"), undefined);
@@ -888,14 +904,23 @@ async function siteControls(mode = "request") {
   assert.equal(rowButton("查看已有求助").disabled, false);
   assert.equal(rowButton("立即检查").disabled, false);
   assert.equal(rowButton("重试").disabled, false);
+  rowButton("检查已下载文件").click(); await flush();
+  assert.match(taskRow("route-running").textContent, /已检查 0 个 PDF/, "explicit folder checks remain visible");
+  delete app.recheckDownloadedPDFs;
+  model.tasks[0].state = "paused";
+  Object.assign(model.tasks[0].downloadStatus, { watching: false, scanned: 1, mismatched: 1 });
+  renderListener();
+  assert.match(taskRow("route-running").textContent, /已检查 1 个 PDF.*已排除 1 个/, "keep actual scan findings after a pause");
   filterButton("unfinished").click();
   model.tasks = [
-    { id: "manual-login", title: "浏览器可下载的文献", itemID: 700, doi: "10.1234/browser", state: "needs_login", requestedPoints: 10 },
+    { id: "manual-login", title: "浏览器可下载的文献", itemID: 700, doi: "10.1234/browser", state: "needs_login", requestedPoints: 10, ...priorPublisherAccess },
     { id: "unbound-login", title: "仅跟踪", doi: "10.1234/unbound", state: "needs_login" }
   ];
   filterButton("unfinished").click();
   renderListener();
   const labels = id => [...taskRow(id).querySelectorAll(".fta-row-actions button")].map(button => button.textContent);
+  assert.match(taskRow("manual-login").textContent, /同一站点曾有成功记录/);
+  assert.match(taskRow("manual-login").textContent, /页面要求真人验证/);
   assert.equal(labels("unbound-login").includes("浏览器下载并自动入库"), false, "browser acquisition requires an associated Zotero item");
   assert.doesNotMatch(taskRow("manual-login").querySelector(".fta-row-meta").textContent, /积分/, "unsubmitted task budgets do not contradict the live input");
   changeChecked(taskCheckbox("manual-login"), true);
@@ -941,9 +966,11 @@ async function siteControls(mode = "request") {
   assert.deepEqual(calls.at(-1), ["assist", ["manual-login"], { points: model.settings.points }]);
   assert.equal(model.tasks[0].state, "submitting");
   assert.equal(model.tasks[0].acquisitionMode, "");
+  assert.doesNotMatch(taskRow("manual-login").textContent, /同一站点|真人验证/);
   assert.equal(taskCheckbox("manual-login"), null);
   assert.equal(labels("manual-login").some(label => label.startsWith("科研通求助")), false, "submission cannot be duplicated");
   Object.assign(model.tasks[0], { state: "paused", acquisitionMode: "manual" }); renderListener();
+  assert.match(taskRow("manual-login").textContent, /页面要求真人验证/, "returning to a publisher download restores the browser guidance");
   app.openSystemBrowserTask = async () => { throw new Error("默认浏览器暂时无法打开。"); };
   rowButton("浏览器下载并自动入库").click(); await flush();
   assert.match(get("fta-pref-status").textContent, /默认浏览器暂时无法打开/);

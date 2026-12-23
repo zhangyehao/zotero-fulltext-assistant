@@ -1,6 +1,6 @@
 {
   "name": "zotero-fulltext-assistant",
-  "version": "1.3.2",
+  "version": "1.3.3",
   "private": true,
   "description": "Development-only test dependencies; not included in the Zotero XPI",
   "scripts": {

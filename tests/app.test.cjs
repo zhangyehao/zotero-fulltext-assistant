@@ -45,7 +45,7 @@ function environment({acquire,initialTasks,initialQueue,initialAccessHistory,ini
   const IOUtils={async exists(file){return files.has(file);},async readUTF8(file){return files.get(file);},async makeDirectory(){},async writeUTF8(file,value){if(writeHook)await writeHook(file,value);files.set(file,value);},async write(file,value){if(writePDFError)throw new Error('fixture disk full');files.set(file,value);},async remove(file){files.delete(file);}};
   const Services={prefs:{getIntPref(key,fallback){return prefs.get(key)??fallback;},getBoolPref(key,fallback){return prefs.get(key)??fallback;},getStringPref(key,fallback){return prefs.get(key)??fallback;},setIntPref(key,value){prefs.set(key,value);},setBoolPref(key,value){prefs.set(key,value);},setStringPref(key,value){prefs.set(key,value);}},prompt:{alert(){}}};
   const pdf=new TextEncoder().encode('%PDF-1.7\n'+'0'.repeat(1200)+'\n%%EOF\n');
-  const Zotero={DataDirectory:{dir:'C:\\isolated'},Items:{async getAsync(id){return items.get(id);}},Libraries:{get(){return {editable:true,filesEditable:true};}},MenuManager:{registerMenu(value){menus.set(value.menuID,value);return value.menuID;},unregisterMenu(id){menus.delete(id);}},PreferencePanes:{async register(value){return value.id;}},Utilities:{Internal:{openPreferences(){}}},getMainWindow(){return {openDialog(){return {closed:false,close(){this.closed=true;},focus(){}};}};},logError(error){errors.push(error);},Promise:{delay(ms){return new Promise(resolve=>setTimeout(resolve,Math.min(ms,5)));}},HTTP:{async request(method,url){httpCalls.push({method,url});return {status:200,response:pdf.buffer,responseURL:url,getResponseHeader(){return 'application/pdf';}};}},Attachments:{async createTemporaryStorageDirectory(){return {path:'C:\\isolated\\publisher-temp'};},async importFromFile(options){importCount++;imports.push(options);return {id:900,setField(){},async saveTx(){}};},getFileBaseNameFromItem(){return 'fixture-paper';},getFileResolvers(){oaCalls++;return [];}}};
+  const Zotero={DataDirectory:{dir:'C:\\isolated'},Items:{async getAsync(id){return items.get(id);}},Libraries:{get(){return {editable:true,filesEditable:true};}},MenuManager:{registerMenu(value){menus.set(value.menuID,value);return value.menuID;},unregisterMenu(id){menus.delete(id);}},PreferencePanes:{async register(value){return value.id;}},Utilities:{Internal:{openPreferences(){}}},getMainWindow(){return {openDialog(){return {closed:false,close(){this.closed=true;},focus(){}};}};},logError(error){errors.push(error);},Promise:{delay(ms){return new Promise(resolve=>setTimeout(resolve,Math.min(ms,5)));}},HTTP:{async request(method,url){httpCalls.push({method,url});return {status:200,response:pdf.buffer,responseURL:url,getResponseHeader(name){return name.toLowerCase()==='content-type'?'application/pdf':null;}};}},Attachments:{async createTemporaryStorageDirectory(){return {path:'C:\\isolated\\publisher-temp'};},async importFromFile(options){importCount++;imports.push(options);return {id:900,setField(){},async saveTx(){}};},getFileBaseNameFromItem(){return 'fixture-paper';},getFileResolvers(){oaCalls++;return [];}}};
   const scope={URL,URLSearchParams,TextEncoder,Promise,Date:AppDate,JSON,Set,Map,Uint8Array,ArrayBuffer,TextDecoder,TextEncoder,crypto:webcrypto,FulltextSources:sourceModule,FulltextUpdate:updateModule,FulltextSourceUsage:require("../src/source-usage.js"),FulltextCNKI:require('../src/cnki.js'),FulltextTaskModel:MODEL,FulltextPublisherWindow:{create(){return {open(){},destroy(){}};}},setInterval(callback,ms){timers.push({callback,ms});return timers.length;},clearInterval(){},FulltextCredentials:{create(){return credentials;}},FulltextSession:{create(){return session;}},FulltextAbleSci:{create(){return adapter;}}};
   vm.runInNewContext(publisherSource,scope);
   vm.runInNewContext(publisherWindowSource,scope);
@@ -638,6 +638,190 @@ test('remote download rejects a size mismatch even when PDF magic and EOF look v
   const env=environment({initialTasks:[remoteFixture()]});env.addItem(item(1));availableDownload(env,{expectedSize:55555});
   await env.app.start();await env.app.downloadTask(env.app.getSnapshot().tasks[0].id);
   assert.equal(env.app.getSnapshot().tasks[0].state,'error');assert.equal(env.importCount,0);await env.app.stop();
+});
+
+// ASCII document with a real page tree and either a traditional xref or a PDF 1.5+
+// cross-reference stream. A comment varies the hash without changing the byte count.
+function assistancePDF({stream=false,marker='A'}={}) {
+  let body='%PDF-1.7\n%'+marker+'x'.repeat(1024)+'\n';
+  const offsets=[0];
+  for(const object of [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << >> >>'
+  ]) {
+    offsets.push(body.length);
+    body+=`${offsets.length-1} 0 obj\n${object}\nendobj\n`;
+  }
+  const xref=body.length;
+  if(stream) {
+    offsets.push(xref);
+    const entries='0000000000ffff'+offsets.slice(1).map(n=>'01'+n.toString(16).padStart(8,'0')+'0000').join('')+'>';
+    body+=`4 0 obj\n<< /Type /XRef /Size 5 /Root 1 0 R /W [1 4 2] /Filter /ASCIIHexDecode /Length ${entries.length} >>\nstream\n${entries}\nendstream\nendobj\n`;
+  } else {
+    body+='xref\n0 4\n0000000000 65535 f \n';
+    for(const offset of offsets.slice(1))body+=String(offset).padStart(10,'0')+' 00000 n \n';
+    body+='trailer\n<< /Size 4 /Root 1 0 R >>\n';
+  }
+  return new TextEncoder().encode(body+`startxref\n${xref}\n%%EOF\n`);
+}
+
+function assistanceTransfers(responses,{expectedSize=55555,fast=false,...options}={}) {
+  const env=completionEnvironment(options),download=env.adapter.getDownload;
+  env.adapter.getDownload=async(...args)=>{
+    const descriptor=await download(...args),vip=fast&&args[2].route==='auto-free';
+    return {...descriptor,url:descriptor.url+'?token=fixture'+env.downloadCalls.length,expectedSize,
+      route:vip?'highspeed':'normal',transport:vip?'vip':'normal',canFallback:vip,normalServerCount:1,normalServerIndex:0};
+  };
+  env.Zotero.HTTP.request=async(method,url)=>{
+    const index=env.httpCalls.length;
+    env.httpCalls.push({method,url});
+    const {bytes,status=200,headers={},wait}=responses[index]||responses.at(-1);
+    if(wait)await wait;
+    const fields={'content-type':'application/pdf',...headers};
+    return {status,response:bytes.slice().buffer,responseURL:url,getResponseHeader(name){return fields[name.toLowerCase()]??null;}};
+  };
+  return env;
+}
+
+test('assistance size: complete HTTP 200 and matching paper recover a stale website size with either xref format',async()=>{
+  for(const stream of [false,true]){
+    const bytes=assistancePDF({stream});
+    const task=MODEL.updateTask(remoteFixture('error'),{lastError:'下载文件大小与网站记录不一致，请重试或在网页核对文件。'});
+    const env=assistanceTransfers([{bytes,headers:{'content-length':String(bytes.length)}}],{initialTasks:[task],expectedSize:bytes.length+(stream?-50:50)});
+    await env.app.start();await env.app.refreshAccount();await env.app.checkTask(task.id);
+    const row=env.app.getSnapshot().tasks[0];
+    assert.equal(row.state,'imported',row.lastError);assert.equal(row.source,'ablesci');assert.equal(row.assistReceipt.sha256,sha256(bytes));
+    assert.equal(row.assistReceipt.messages,'done');assert.equal(env.downloadCalls.length,1);assert.equal(env.identityCalls.length,1);
+    assert.equal(env.importCount,1);assert.equal(env.posts.length,1);assert.equal(env.submissions.length,0);await env.app.stop();
+  }
+});
+
+test('assistance size: missing length or compressed response requires identical bytes on a fresh free download',async()=>{
+  const bytes=assistancePDF();
+  for(const headers of [{},{'content-encoding':'gzip','content-length':'512'}]){
+    const env=assistanceTransfers([{bytes,headers}]);
+    await env.app.start();await env.app.downloadTask(env.app.getSnapshot().tasks[0].id);
+    const row=env.app.getSnapshot().tasks[0];
+    assert.equal(row.state,'imported',row.lastError);assert.equal(row.assistReceipt.sha256,sha256(bytes));
+    assert.equal(env.downloadCalls.length,2);assert.equal(env.httpCalls.length,2);assert.notEqual(env.httpCalls[0].url,env.httpCalls[1].url);
+    assert.equal(env.importCount,1);assert.equal(env.posts.length,1);assert.equal(env.messageReads.length,1);await env.app.stop();
+  }
+});
+
+test('assistance size: two different complete files of equal length require explicit preview and confirmation',async()=>{
+  const env=assistanceTransfers([{bytes:assistancePDF()},{bytes:assistancePDF({marker:'B'})}]);
+  await env.app.start();const id=env.app.getSnapshot().tasks[0].id;await env.app.downloadTask(id);
+  const row=env.app.getSnapshot().tasks[0];
+  assert.equal(row.state,'manual_review',row.lastError);assert.equal(env.downloadCalls.length,2);
+  assert.equal(env.importCount,0);assert.equal(env.posts.length,0);assert.equal(env.messageReads.length,0);
+  await env.app.previewDownloadedPDF(id);assert.equal(sha256(env.files.get(env.openedFiles[0])),row.assistReview.sha256);
+  await env.app.confirmDownloadedPDF(id);const done=env.app.getSnapshot().tasks[0];
+  assert.equal(done.assistReceipt.sha256,row.assistReview.sha256);assert.equal(done.assistReceipt.verifiedBy,'manual');
+  assert.equal(env.importCount,1);assert.equal(env.posts.length,1);await env.app.stop();
+});
+
+test('assistance size: HTTP partial or short transfers are never imported even when website size matches',async()=>{
+  const bytes=assistancePDF();
+  for(const response of [
+    {bytes,status:206},
+    {bytes,headers:{'content-range':`bytes 0-${bytes.length-1}/${bytes.length+200}`}},
+    {bytes,headers:{'content-length':String(bytes.length+1)}}
+  ]){
+    const env=assistanceTransfers([response],{expectedSize:bytes.length});
+    await env.app.start();await env.app.downloadTask(env.app.getSnapshot().tasks[0].id);
+    const row=env.app.getSnapshot().tasks[0];
+    assert.equal(row.state,'error');assert.equal(row.nextCheckAt,null);assert.equal(row.assistReview,null);
+    assert.equal(env.downloadCalls.length,2);assert.equal(env.importCount,0);assert.equal(env.accepts.length,0);
+    assert.equal(env.messageReads.length,0);assert.doesNotMatch(row.lastError,/fixture|token=/);await env.app.stop();
+  }
+});
+
+test('assistance size: a matching HTTP length cannot excuse HTML, truncated updates, broken xrefs or a fake EOF',async()=>{
+  const text=new TextDecoder().decode(assistancePDF());
+  for(const invalid of [
+    '<html><body>Please log in</body></html>',
+    text+'5 0 obj\n<< /Type /Page >>\n',
+    text.replace(/startxref\n\d+/, 'startxref\n9'),
+    text.replace(/startxref[\s\S]+$/, '%%EOF\n'),
+    new TextDecoder().decode(assistancePDF({stream:true})).replace('/Type /XRef','/Type /Page')
+  ]){
+    const bytes=new TextEncoder().encode(invalid);
+    const env=assistanceTransfers([{bytes,headers:{'content-length':String(bytes.length)}}]);
+    await env.app.start();await env.app.downloadTask(env.app.getSnapshot().tasks[0].id);
+    const row=env.app.getSnapshot().tasks[0];
+    assert.equal(row.state,'error');assert.equal(row.assistReview,null);assert.equal(row.nextCheckAt,null);
+    assert.ok(env.downloadCalls.length<=2);assert.equal(env.importCount,0);assert.equal(env.accepts.length,0);
+    assert.equal(env.messageReads.length,0);await env.app.stop();
+  }
+});
+
+test('assistance size: bad high-speed content switches to a fresh ordinary free route once',async()=>{
+  const bytes=assistancePDF();
+  const env=assistanceTransfers([{bytes:bytes.slice(0,-120)},{bytes,headers:{'content-length':String(bytes.length)}}],{fast:true});
+  await env.app.start();await env.app.downloadTask(env.app.getSnapshot().tasks[0].id);
+  const row=env.app.getSnapshot().tasks[0];
+  assert.equal(row.state,'imported',row.lastError);assert.equal(row.downloadRoute,'normal');
+  assert.deepEqual(env.downloadCalls.map(args=>args[2].route),['auto-free','normal']);
+  assert.equal(row.assistReceipt.sha256,sha256(bytes));assert.equal(env.importCount,1);assert.equal(env.posts.length,1);
+  assert.equal(env.submissions.length,0);await env.app.stop();
+});
+
+test('assistance size: transfer evidence does not replace DOI and title matching',async()=>{
+  const bytes=assistancePDF();
+  for(const status of ['mismatch','unknown']){
+    const env=assistanceTransfers([{bytes,headers:{'content-length':String(bytes.length)}}],{pdfIdentity:{async inspect(){return{status};}}});
+    await env.app.start();await env.app.downloadTask(env.app.getSnapshot().tasks[0].id);
+    const row=env.app.getSnapshot().tasks[0];
+    assert.equal(row.state,status==='mismatch'?'error':'manual_review',row.lastError);
+    assert.equal(!!row.assistReview,status==='unknown');assert.equal(row.assistReceipt,null);
+    assert.equal(env.importCount,0);assert.equal(env.accepts.length,0);assert.equal(env.messageReads.length,0);await env.app.stop();
+  }
+});
+
+test('assistance size: stale metadata cannot block re-verification or make different local bytes eligible for adoption',async()=>{
+  const bytes=assistancePDF();
+  for(const identical of [true,false]){
+    const task=MODEL.updateTask(remoteFixture('imported'),{source:'local_file',attachmentID:900});
+    const env=assistanceTransfers([{bytes,headers:{'content-length':String(bytes.length)}}],{initialTasks:[task]});
+    const saved=identical?bytes:assistancePDF({marker:'B'}),attachment=env.installAttachment({bytes:saved});
+    await env.app.start();const result=await env.app.verifyAssistCompletion(task.id),row=env.app.getSnapshot().tasks[0];
+    assert.equal(result.completed,identical);assert.equal(row.source,identical?'ablesci':'local_file');
+    assert.equal(row.attachmentID,900);assert.equal(row.completedAt,task.completedAt);assert.equal(env.importCount,0);
+    assert.equal(sha256(env.files.get(await attachment.getFilePathAsync())),sha256(saved));
+    assert.equal(env.posts.length,Number(identical));assert.equal(env.messageReads.length,Number(identical));await env.app.stop();
+  }
+});
+
+test('assistance size: pausing during the second transfer ignores late bytes and prevents adoption',async()=>{
+  const bytes=assistancePDF(),gate=deferred(),env=assistanceTransfers([{bytes},{bytes,wait:gate.promise}]);
+  await env.app.start();const id=env.app.getSnapshot().tasks[0].id,downloading=env.app.downloadTask(id);
+  await until(()=>env.httpCalls.length===2);
+  const pausing=env.app.pauseTask(id);gate.resolve();await Promise.all([pausing,downloading]);
+  const row=env.app.getSnapshot().tasks[0];
+  assert.equal(row.state,'paused');assert.equal(row.assistReview,null);assert.equal(row.assistReceipt,null);
+  assert.equal(env.importCount,0);assert.equal(env.accepts.length,0);assert.equal(env.messageReads.length,0);await env.app.stop();
+});
+
+test('assistance size: a second token cannot switch request, account, file or linked paper',async()=>{
+  for(const changed of ['requestID','accountID','fileID','doi']){
+    const env=assistanceTransfers([{bytes:assistancePDF()}]),download=env.adapter.getDownload;
+    env.adapter.getDownload=async(...args)=>{
+      const descriptor=await download(...args);
+      if(env.downloadCalls.length===2){
+        if(changed==='doi'){
+          const original=env.parent.getField;
+          env.parent.getField=name=>name==='DOI'?'10.1234/different':original(name);
+        }else descriptor[changed]='Different';
+      }
+      return descriptor;
+    };
+    await env.app.start();await env.app.downloadTask(env.app.getSnapshot().tasks[0].id);
+    const row=env.app.getSnapshot().tasks[0];
+    assert.equal(row.state,'error',changed);assert.equal(row.assistReview,null);assert.equal(env.downloadCalls.length,2);
+    assert.equal(env.httpCalls.length,1,changed);assert.equal(env.importCount,0);assert.equal(env.accepts.length,0);
+    assert.equal(env.messageReads.length,0);await env.app.stop();
+  }
 });
 
 test('remote download rejects a final redirect outside verified download origins',async()=>{

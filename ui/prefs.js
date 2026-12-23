@@ -730,12 +730,14 @@
           if (check.checkedAt) details.append(make("p", "fta-note", "最近核对 " + dateText(check.checkedAt, true)));
           row.append(details);
         }
-        const access = acquired && (task.source === "ablesci" || hasRequest) ? null : task.accessHint;
+        // A previous publisher challenge says nothing about a subsequent AbleSci transfer.
+        const showPublisherAccess = !hasRequest && !submissionReview && task.source !== "ablesci" && !["submitting", "submission_unknown"].includes(task.state);
+        const access = showPublisherAccess ? task.accessHint : null;
         if (access?.scope === "article" && access.institutionalConfirmed === true) row.append(make("p", "fta-note", "此论文已确认机构访问。"));
         else if (access?.scope === "host_hint") row.append(make("p", "fta-note", "同一站点曾有成功记录，仅供参考；当前论文的访问权限仍需验证。"));
         else if (access?.scope === "article" && access.kind === "browser_success") row.append(make("p", "fta-note", "此论文曾通过浏览器获取全文；尚未确认机构权限。"));
         const evidenceLabels = { institutional_entry: "页面提供机构登录入口；这不代表当前账号拥有此论文权限。", institutional_hint: "页面可能提供机构访问方式，当前论文的权限仍需验证。", login_hint: "页面提示登录；登录成功仍不代表此论文可下载。", request_restricted: "页面提示访问受限，可在浏览器核对机构访问方式。", human_verification: "页面要求真人验证，请在日常浏览器自行完成。", automatic_not_found: "自动查找未找到可用全文，可在浏览器继续核对。" };
-        if (!acquired && evidenceLabels[task.accessEvidence?.kind]) row.append(make("p", "fta-note", evidenceLabels[task.accessEvidence.kind]));
+        if (showPublisherAccess && !acquired && evidenceLabels[task.accessEvidence?.kind]) row.append(make("p", "fta-note", evidenceLabels[task.accessEvidence.kind]));
         const actions = make("div", "fta-row-actions");
         const done = ["imported", "completed", "closed"].includes(task.state);
         if (!acquired && (!isBrowserRoute(task) || hasRequest || submissionReview)) actions.append(button("立即检查", "checkTask", [task.id], done));
@@ -841,6 +843,9 @@
       const diagnostics = (Array.isArray(task.downloadDiagnostics) ? task.downloadDiagnostics : [])
         .filter(record => record && Object.hasOwn(categoryLabels, record.category)).slice(0, 5);
       if (!downloadStatus && !storedCandidates.length && !diagnostics.length) return;
+      // Cancelling a folder watch retains its statistics, even after switching to AbleSci.
+      if ((task.requestID || task.requestURL) && !isBrowserActive(task) && !downloadStatus?.watching &&
+          downloadStatus?.scanned === 0 && !candidates.length && !diagnostics.length) return;
       const count = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
       const scanned = count(downloadStatus?.scanned);
       const related = count(downloadStatus?.related);

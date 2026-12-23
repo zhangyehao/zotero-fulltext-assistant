@@ -221,6 +221,51 @@ function create({Zotero,Services,IOUtils,PathUtils,rootURI,pluginID,version,pick
     result.code = timedOut ? "DOWNLOAD_TIMEOUT" : "DOWNLOAD_NETWORK";
     result.retryable = true; return result;
   }
+  // Only a size discrepancy needs this additional structural check. A previous
+  // revision's %%EOF can survive a cut-off incremental save. Require the last
+  // startxref to point at a real table or cross-reference stream in these bytes.
+  function hasFinalXRef(bytes) {
+    const start = Math.max(0, bytes.length - 8192);
+    const tail = String.fromCharCode(...bytes.subarray(start));
+    const end = /(?:^|[\r\n])startxref\s+(\d+)\s+%%EOF[\0\t\n\f\r ]*$/.exec(tail);
+    if (!end) return false;
+    const offset = Number(end[1]), limit = start + end.index;
+    if (!Number.isSafeInteger(offset) || offset < 8 || offset >= limit) return false;
+    const target = String.fromCharCode(...bytes.subarray(offset, Math.min(limit, offset + 4096)));
+    if (/^xref\s+\d+\s+[1-9]\d*\s+\d{10}\s+\d{5}\s+[nf]\b/.test(target)) {
+      return /\btrailer\s*<<[^]*\/Size\s+\d+\b/.test(tail.slice(0, end.index));
+    }
+    const dictionary = target.split(/\bstream[\r\n]/, 1)[0];
+    return /^\d+\s+\d+\s+obj\s*<</.test(dictionary) && /\/Type\s*\/XRef\b/.test(dictionary)
+      && /\/Size\s+\d+\b/.test(dictionary) && /endstream\s+endobj\s*$/.test(tail.slice(0, end.index));
+  }
+  function inspectTransfer(xhr, bytes, expectedSize) {
+    const header = name => String(xhr.getResponseHeader?.(name) || "").trim();
+    const length = header("Content-Length"), encoding = header("Content-Encoding");
+    const comparable = !!length && (!encoding || /^identity$/i.test(encoding));
+    const discrepancy = Number.isSafeInteger(expectedSize) && expectedSize > 0 && bytes.length !== expectedSize;
+    const reject = message => {
+      // A bad payload can try another free transfer once. Do not use retryable:
+      // that would also schedule indefinite polling for a permanently bad file.
+      throw Object.assign(new Error(message), { badPayload: true });
+    };
+    if (xhr.status !== 200 || header("Content-Range") || (comparable && (!/^\d+$/.test(length) || Number(length) !== bytes.length))) {
+      reject("科研通文件传输不完整，未导入或采纳。请点击“立即检查”重新下载。");
+    }
+    const head = String.fromCharCode(...bytes.subarray(0, 256)).replace(/^\xEF\xBB\xBF/, "").trimStart();
+    if (/^(?:text\/html|application\/(?:xhtml\+xml|json))\b/i.test(header("Content-Type")) || /^(?:<!doctype\s+html|<html\b|<head\b|<body\b|\{)/i.test(head)) {
+      reject("科研通下载返回了网页或错误信息。请点击“查看已有求助”核对登录和文件状态。");
+    }
+    if (!scope.FulltextPublisher.validPDF(bytes)) {
+      reject("科研通未返回完整的 PDF。请点击“查看已有求助”核对文件。");
+    }
+    if (discrepancy && !hasFinalXRef(bytes)) {
+      reject(`科研通记录为 ${expectedSize} 字节，实际收到 ${bytes.length} 字节，PDF 结构核验未通过。请在已有求助中核对文件。`);
+    }
+    // Gecko returns decoded bytes. A compressed Content-Length is for the wire
+    // representation and cannot confirm the length of the decoded document.
+    return discrepancy && !comparable;
+  }
   function itemDOI(item){try{return MODEL.normalizeDOI(item.getField("DOI")||item.getExtraField?.("DOI"));}catch(_){throw new Error("当前条目的 DOI 无效，请核对后重试。");}}
   async function linkedItem(task,doi){
     if(!task.itemID)return null;
@@ -270,11 +315,12 @@ function create({Zotero,Services,IOUtils,PathUtils,rootURI,pluginID,version,pick
     if(!/^[A-Za-z0-9]{1,128}$/.test(download.accountID||"")||!/^[A-Za-z0-9]{1,128}$/.test(download.fileID||"")||!/^[A-Za-z0-9]{1,128}$/.test(download.requestID||"")||!/^[a-f0-9]{64}$/.test(download.sha256||""))return null;
     return {requestID:download.requestID,fileID:download.fileID,accountID:download.accountID,attachmentID:attachment.id,sha256:download.sha256,doi:paper.doi,title:paper.title,verifiedBy,verifiedAt:now(),adoption:"pending",messages:"pending",needsReconcile:false,attempts:0,nextCheckAt:null,lastError:"",acceptedAt:null,readAt:null};
   }
-  async function importResponse(task,download,ticket,{verifyExisting=false,localConfirmation=null}={}){
-    if(!task.itemID)throw new Error("此求助尚未关联 Zotero 条目，请从文库条目右键发起或关联。");
-    const item=await linkedItem(task,task.doi);
-    const library=Zotero.Libraries.get(item.libraryID);if(!library?.editable||!library?.filesEditable)throw new Error("此文库不允许保存附件。");
-    const existing=await scope.FulltextPublisher.findExistingPDF(item,{Zotero,IOUtils});if(existing&&!verifyExisting)return{attachment:{id:existing},existing:true};
+  async function transferAssistFile(task,download,ticket){
+    // Requesting a new link can take several round trips. Re-check the target
+    // and permissions after that wait, including on the second free route.
+    await linkedItem(task,task.doi);abortIf(task.id,ticket);
+    const library=Zotero.Libraries.get(task.libraryID);
+    if(!library?.editable||!library.filesEditable)throw new Error("此文库不允许保存附件。");
     const url=new URL(download.url);if(url.protocol!=="https:"||url.username||url.password)throw new Error("下载地址无效。");
     const timeout=Math.max(180000,Math.min(600000,Number(download.timeoutMs)||Math.ceil((download.expectedSize||0)/65536)*1000));
     const options={responseType:"arraybuffer",timeout,headers:download.headers||{},body:download.body};
@@ -286,14 +332,60 @@ function create({Zotero,Services,IOUtils,PathUtils,rootURI,pluginID,version,pick
     const finalURL=new URL(xhr.responseURL||url.href);
     const verifiedCDN=download.route==="highspeed"&&download.transport==="cdn"&&download.allowedRedirectDomain==="ablesci.com"&&!finalURL.port&&(finalURL.hostname==="ablesci.com"||finalURL.hostname.endsWith(".ablesci.com"));
     if(finalURL.protocol!=="https:"||finalURL.username||finalURL.password||(!(download.allowedOrigins||[url.origin]).includes(finalURL.origin)&&!verifiedCDN))throw new Error("文件响应跳转到了未核实的下载服务器，已停止导入。");
-    if(Number.isSafeInteger(download.expectedSize)&&download.expectedSize>0&&bytes.length!==download.expectedSize)throw new Error("下载文件大小与网站记录不一致，请重试或在网页核对文件。");
-    if(!scope.FulltextPublisher.validPDF(bytes))throw new Error("下载返回的不是完整有效的 PDF，可能需要重新登录或在网站完成验证。");
+    const needsComparison=inspectTransfer(xhr,bytes,download.expectedSize);
+    return {bytes,needsComparison};
+  }
+  async function retrieveAssistFile(task,result,file,ticket,verifyExisting){
+    const epoch=accountEpoch,id=task.id;
+    const isCancelled=()=>stopped||epoch!==accountEpoch||cancellations.get(id)!==ticket;
+    const check=()=>{abortIf(id,ticket);accountCurrent(epoch);};
+    const get=async options=>{
+      check();
+      const download=await adapter.getDownload(result,file,{...options,isCancelled});check();
+      if(!verifyExisting){
+        await update(id,{downloadRoute:download.route||"normal",lastError:download.route==="highspeed"?"正在通过已核实的免积分高速线路下载 PDF…":"正在通过普通免费线路下载 PDF…"});check();
+      }
+      return download;
+    };
+    const first=await get({route:"auto-free"});
+    let priorHash="",backup;
+    try{
+      const transfer=await transferAssistFile(task,first,ticket);check();
+      if(!transfer.needsComparison)return {download:first,bytes:transfer.bytes};
+      priorHash=await digest(transfer.bytes);check();
+    }catch(error){
+      check();
+      if(error.name==="AbortError"||(!error.badPayload&&!error.retryable))throw error;
+      // Keep the verified VIP -> CDN timeout fallback. On a bad response try
+      // the normal free service instead, including when the first was a CDN.
+      if(!error.badPayload&&first.route==="highspeed"&&first.canFallback)backup={route:"auto-free",fallback:true};
+      else if(!error.badPayload&&!(first.route==="normal"&&first.normalServerCount>1))throw error;
+    }
+    if(!backup)backup={route:"normal",normalServerIndex:first.route==="normal"&&first.normalServerCount>1?((first.normalServerIndex||0)+1)%first.normalServerCount:0};
+    if(!verifyExisting){
+      await update(id,{lastError:priorHash?"科研通记录的大小与 PDF 不同，正在用免费线路复核文件…":"当前下载节点暂时不可用，正在重新获取备用线路…"});check();
+    }
+    const download=await get(backup);
+    if(["requestID","accountID","fileID"].some(key=>first[key]!==download[key]))throw new Error("文件下载页与当前文件或账号不一致。");
+    const {bytes,needsComparison}=await transferAssistFile(task,download,ticket);check();
+    const sha256=await digest(bytes);check();
+    return {download,bytes,sha256,reviewSize:priorHash?priorHash!==sha256:needsComparison};
+  }
+  async function importResponse(task,result,file,ticket,{verifyExisting=false,localConfirmation=null}={}){
+    if(!task.itemID)throw new Error("此求助尚未关联 Zotero 条目，请从文库条目右键发起或关联。");
+    const item=await linkedItem(task,task.doi);
+    const library=Zotero.Libraries.get(item.libraryID);if(!library?.editable||!library?.filesEditable)throw new Error("此文库不允许保存附件。");
+    const existing=await scope.FulltextPublisher.findExistingPDF(item,{Zotero,IOUtils});abortIf(task.id,ticket);
+    if(existing&&!verifyExisting)return{attachment:{id:existing},existing:true};
+    const transfer=await retrieveAssistFile(task,result,file,ticket,verifyExisting);abortIf(task.id,ticket);
+    const {bytes,download,reviewSize}=transfer;
     const paper={doi:itemDOI(item),title:item.getField("title")};
     const identity=await pdfIdentity.inspect(null,paper,{bytes});abortIf(task.id,ticket);
     await validatePaper(paper,await linkedItem(task,task.doi));abortIf(task.id,ticket);
     if(identity.status==="mismatch")throw new Error("科研通应助文件与原论文不匹配，未导入、未采纳。"+(identity.message||"请核对 DOI 和标题。"));
-    const sha256=await digest(bytes);abortIf(task.id,ticket);
+    const sha256=transfer.sha256||await digest(bytes);abortIf(task.id,ticket);
     if(verifyExisting){
+      if(reviewSize)throw new Error("科研通文件大小或内容未能确认，未补采纳。请在已有求助中核对文件。");
       const manuallyConfirmed=localConfirmation&&localConfirmation.attachmentID===task.attachmentID&&localConfirmation.sha256===sha256&&localConfirmation.doi===paper.doi&&localConfirmation.title===paper.title;
       if(identity.status!=="match"&&!manuallyConfirmed)throw new Error("无法自动确认旧应助文件的论文身份，请在求助网页核对后采纳。");
       const saved=await Zotero.Items.getAsync(task.attachmentID);abortIf(task.id,ticket);
@@ -302,12 +394,12 @@ function create({Zotero,Services,IOUtils,PathUtils,rootURI,pluginID,version,pick
       if(!info||info.type!=="regular"||info.size!==bytes.length||await digest(await IOUtils.read(path))!==sha256)throw new Error("应助文件与已保存 PDF 的内容不同，未自动补采纳。");abortIf(task.id,ticket);
       return{attachment:saved,receipt:makeAssistReceipt({...download,sha256},saved,paper,manuallyConfirmed?"manual":identity.matchedBy==="title"?"title":"doi")};
     }
-    if(identity.status!=="match"){
+    if(identity.status!=="match"||reviewSize){
       if(!download.accountID||!download.fileID||download.requestID!==task.requestID)throw new Error("应助 PDF 的论文身份无法确认，请在求助网页核对文件。");
       const file=reviewPath(task.id),review={requestID:download.requestID,fileID:download.fileID,accountID:download.accountID,sha256,doi:paper.doi,title:paper.title,createdAt:now()};
       await IOUtils.makeDirectory(dataDir,{ignoreExisting:true});abortIf(task.id,ticket);await IOUtils.write(file,bytes);abortIf(task.id,ticket);
       pendingPDFs.set(task.id,{path:file,digest:sha256,paper,filename:download.filename||"应助全文.pdf",summary:identity.summary||identity.message||"无法自动确认 DOI 或标题。",assistReview:review});
-      await update(task.id,{state:"manual_review",assistReview:review,acquisitionMode:"",nextCheckAt:null,lastError:"应助 PDF 已暂存，尚未入库或采纳。请预览并核对论文；确认后将保存全文、采纳该文件并标记对应通知已读。"});
+      await update(task.id,{state:"manual_review",assistReview:review,acquisitionMode:"",nextCheckAt:null,lastError:reviewSize?"科研通文件大小或内容未能确认，PDF 已暂存。请预览并核对全文是否完整，确认后才会入库和采纳。":"应助 PDF 已暂存，尚未入库或采纳。请预览并核对论文；确认后将保存全文、采纳该文件并标记对应通知已读。"});
       return {needsReview:true};
     }
     let reused=false;
@@ -376,23 +468,10 @@ function create({Zotero,Services,IOUtils,PathUtils,rootURI,pluginID,version,pick
     if(account.status!=="authenticated"){await update(id,{state:"pending_login",lastError:"已有人应助；登录科研通后可下载。"});return;}
     await update(id,{state:"downloading"});abortIf(id,ticket);let lastError;
     for(const file of files){
-      let download;
       try{
-        download=await adapter.getDownload(result,file,{route:"auto-free",isCancelled:()=>stopped||cancellations.get(id)!==ticket});abortIf(id,ticket);
-        await update(id,{downloadRoute:download.route||"normal",lastError:download.route==="highspeed"?"正在通过已核实的免积分高速线路下载 PDF…":"正在通过普通免费线路下载 PDF…"});abortIf(id,ticket);
-        let imported;
-        try { imported=await importResponse({...task,doi:result.doi||task.doi},download,ticket); }
-        catch(error) {
-          const highspeedFallback=download.route==="highspeed"&&download.canFallback;
-          const normalFallback=download.route==="normal"&&download.normalServerCount>1;
-          if(error.name==="AbortError"||!error.retryable||(!highspeedFallback&&!normalFallback))throw error;
-          await update(id,{lastError:"当前下载节点暂时不可用，正在重新获取备用线路…"});abortIf(id,ticket);
-          download=await adapter.getDownload(result,file,{route:highspeedFallback?"auto-free":"normal",fallback:!!highspeedFallback,normalServerIndex:normalFallback?((download.normalServerIndex||0)+1)%download.normalServerCount:0,isCancelled:()=>stopped||cancellations.get(id)!==ticket});abortIf(id,ticket);
-          await update(id,{downloadRoute:download.route||"normal"});abortIf(id,ticket);
-          imported=await importResponse({...task,doi:result.doi||task.doi},download,ticket);
-        }
+        const imported=await importResponse({...task,doi:result.doi||task.doi},result,file,ticket);
         if(imported.needsReview)return;
-        await update(id,{state:"imported",source:imported.existing?"existing":"ablesci",discoveryProvider:imported.existing?"":"ablesci",pdfHost:"",downloadRoute:download.route||"normal",attachmentID:imported.attachment.id,attempts:0,nextCheckAt:null,lastError:"",assistReview:null,assistReceipt:imported.receipt||null});
+        await update(id,{state:"imported",source:imported.existing?"existing":"ablesci",discoveryProvider:imported.existing?"":"ablesci",pdfHost:"",attachmentID:imported.attachment.id,attempts:0,nextCheckAt:null,lastError:"",assistReview:null,assistReceipt:imported.receipt||null});
         if(imported.receipt)await finishAssist(id).catch(error=>Zotero.logError(new Error(safeError(error))));return;
       }catch(e){if(e.name==="AbortError")throw e;lastError=e;}
     }
@@ -785,8 +864,7 @@ function create({Zotero,Services,IOUtils,PathUtils,rootURI,pluginID,version,pick
         let lastError;
         for(const file of (result.files||[]).filter(file=>["waiting","accept"].includes(file.status))){
           try{
-            const download=await adapter.getDownload(result,file,{route:"auto-free",isCancelled:()=>stopped||epoch!==accountEpoch||cancellations.get(id)!==ticket});check();
-            const verified=await importResponse(original,download,ticket,{verifyExisting:true,localConfirmation});check();
+            const verified=await importResponse(original,result,file,ticket,{verifyExisting:true,localConfirmation});check();
             if(!verified.receipt)throw new Error("缺少已核实的应助文件和账号标识，未补采纳。");
             const current=taskById(id);if(current.state!=="imported"||current.attachmentID!==original.attachmentID||current.requestID!==original.requestID)throw new Error("任务关联已改变，未补采纳。");
             await update(id,{source:"ablesci",discoveryProvider:"ablesci",pdfHost:"",assistReceipt:verified.receipt,...verifiedPoints(result),lastCheckedAt:now(),lastError:""});check();return await finishAssist(id);
